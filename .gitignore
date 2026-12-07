@@ -1,0 +1,15 @@
+# Binaries
+bin/
+*.exe
+
+# Environment
+.env
+
+# Go
+*.test
+*.out
+
+# IDE / OS
+.idea/
+.vscode/
+Thumbs.db
