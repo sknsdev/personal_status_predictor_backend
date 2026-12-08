@@ -18,6 +18,11 @@ info:
     `/openapi.yaml`, `/docs`, `/api/v1/i18n` — их защищает rate limit
     (token bucket, `429 rate_limited`).
 
+    ### Админ-API
+    Маршруты `/api/v1/admin/*` существуют только при заданном на сервере
+    `PSP_ADMIN_TOKEN`; авторизация — заголовок `X-Admin-Token`
+    (или `Authorization: Bearer <admin_token>`).
+
     ### Ошибки и локализация
     Единый формат ошибки: `{"error":{"code":"...","message":"..."}}`.
     `code` — стабильный машиночитаемый идентификатор; `message` — текст на
@@ -44,6 +49,7 @@ tags:
   - name: Notifications
   - name: Export
   - name: System
+  - name: Admin
 
 security:
   - bearerAuth: []
@@ -536,6 +542,303 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+  /api/v1/admin/stats:
+    get:
+      operationId: adminStats
+      summary: Счётчики инстанса (админ)
+      tags: [Admin]
+      security: [{ adminToken: [] }]
+      responses:
+        "200":
+          description: Статистика
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminStats" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/admin/users:
+    get:
+      operationId: adminListUsers
+      summary: Все пользователи с агрегатами (админ)
+      tags: [Admin]
+      security: [{ adminToken: [] }]
+      responses:
+        "200":
+          description: Список пользователей (токены скрыты)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminUserList" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/admin/users/{id}:
+    get:
+      operationId: adminGetUser
+      summary: Карточка пользователя с агрегатами (админ)
+      tags: [Admin]
+      security: [{ adminToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: Пользователь с агрегатами (токен скрыт)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminUserStat" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: adminDeleteUser
+      summary: Удаление пользователя (каскад, админ)
+      tags: [Admin]
+      security: [{ adminToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: Удалён
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted: { type: integer, format: int64 }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/admin/users/{id}/token/reset:
+    post:
+      operationId: adminResetToken
+      summary: Перевыпуск токена пользователя (админ)
+      description: Новый токен показывается один раз — как в пользовательском маршруте.
+      tags: [Admin]
+      security: [{ adminToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: Новый токен
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResetResponse" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/admin/users/{id}/notify:
+    post:
+      operationId: adminSetNotify
+      summary: Настройки дайджеста пользователя (админ)
+      tags: [Admin]
+      security: [{ adminToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NotifyInput" }
+      responses:
+        "200":
+          description: Обновлённые настройки (токен скрыт)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/admin/users/{id}/backfill:
+    post:
+      operationId: adminBackfill
+      summary: Заполнение истории прошедшими днями (админ)
+      tags: [Admin]
+      security: [{ adminToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+        - name: days
+          in: query
+          schema: { type: integer, default: 30, minimum: 1, maximum: 92 }
+      responses:
+        "200":
+          description: Записанные дни
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackfillResponse" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "502":
+          $ref: "#/components/responses/ForecastFailed"
+
+  /api/v1/admin/users/{id}/snapshot:
+    post:
+      operationId: adminSnapshotUser
+      summary: Принудительный снапшот сейчас, без дедупликации (админ)
+      tags: [Admin]
+      security: [{ adminToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: Снапшот записан
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user_id, snapshotted, day_index]
+                properties:
+                  user_id: { type: integer, format: int64 }
+                  snapshotted: { type: boolean }
+                  day_index: { $ref: "#/components/schemas/DayIndex" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/admin/users/{id}/conditions:
+    get:
+      operationId: adminUserConditions
+      summary: Живые условия пользователя, только чтение (админ)
+      tags: [Admin]
+      security: [{ adminToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: Условия
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conditions" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/admin/users/{id}/ratings:
+    get:
+      operationId: adminUserRatings
+      summary: Оценки пользователя (админ)
+      tags: [Admin]
+      security: [{ adminToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100, minimum: 1, maximum: 1000 }
+      responses:
+        "200":
+          description: Оценки
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RatingList" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/admin/users/{id}/history:
+    get:
+      operationId: adminUserHistory
+      summary: Снимки условий из истории (админ)
+      tags: [Admin]
+      security: [{ adminToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100, minimum: 1, maximum: 1000 }
+      responses:
+        "200":
+          description: Снимки
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HistoryResponse" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/admin/users/{id}/forecast:
+    get:
+      operationId: adminUserForecast
+      summary: Прогноз самочувствия на завтра (админ)
+      tags: [Admin]
+      security: [{ adminToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: Прогноз
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ForecastResponse" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "502":
+          $ref: "#/components/responses/ForecastFailed"
+
+  /api/v1/admin/snapshot:
+    post:
+      operationId: adminSnapshotAll
+      summary: Принудительный проход снапшоттера по всем (админ)
+      tags: [Admin]
+      security: [{ adminToken: [] }]
+      responses:
+        "200":
+          description: Число записанных снапшотов
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [written]
+                properties:
+                  written: { type: integer }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/admin/prune:
+    post:
+      operationId: adminPrune
+      summary: Retention вручную — удалить старые снапшоты без оценок (админ)
+      description: "days по умолчанию = PSP_RETENTION_DAYS"
+      tags: [Admin]
+      security: [{ adminToken: [] }]
+      parameters:
+        - name: days
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 3650 }
+      responses:
+        "200":
+          description: Число удалённых строк
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pruned, days]
+                properties:
+                  pruned: { type: integer }
+                  days: { type: integer }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -547,6 +850,11 @@ components:
       in: header
       name: X-API-Key
       description: "X-API-Key: <api_token>"
+    adminToken:
+      type: apiKey
+      in: header
+      name: X-Admin-Token
+      description: "X-Admin-Token: <admin_token> (PSP_ADMIN_TOKEN; работает и Bearer)"
 
   parameters:
     UserId:
@@ -1027,3 +1335,30 @@ components:
           items: { type: string }
         default: { type: string }
         catalog: { $ref: "#/components/schemas/I18nCatalog" }
+
+    AdminStats:
+      type: object
+      required: [users, observations, ratings]
+      properties:
+        users: { type: integer }
+        observations: { type: integer }
+        ratings: { type: integer }
+        last_observation_at: { type: string, format: date-time, nullable: true }
+
+    AdminUserStat:
+      allOf:
+        - $ref: "#/components/schemas/User"
+        - type: object
+          properties:
+            ratings_count: { type: integer }
+            last_observation_at: { type: string, format: date-time, nullable: true }
+            last_rating_at: { type: string, format: date-time, nullable: true }
+
+    AdminUserList:
+      type: object
+      required: [count, items]
+      properties:
+        count: { type: integer }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/AdminUserStat" }

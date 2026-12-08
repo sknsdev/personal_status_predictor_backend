@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -84,6 +85,9 @@ func (s *Server) dayIndex(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// errForecastSource — внешние источники прогноза недоступны (502, не 500).
+var errForecastSource = errors.New("forecast source unavailable")
+
 // forecast — предсказание самочувствия пользователя на завтра.
 func (s *Server) forecast(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
@@ -95,12 +99,25 @@ func (s *Server) forecast(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-
-	// обучающие пары: оценки + ближайшие снапшоты условий
-	raw, err := s.store.TrainingSamples(r.Context(), id)
+	resp, err := s.forecastCore(r.Context(), u)
 	if err != nil {
-		s.failUser(w, r, u, http.StatusInternalServerError, "internal")
+		if errors.Is(err, errForecastSource) {
+			s.failUser(w, r, u, http.StatusBadGateway, "forecast_failed")
+		} else {
+			s.failUser(w, r, u, http.StatusInternalServerError, "internal")
+		}
 		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// forecastCore — сборка ответа прогноза (общее для пользовательского
+// и админского маршрутов): обучающие пары → ridge → предсказание.
+func (s *Server) forecastCore(ctx context.Context, u *model.User) (map[string]any, error) {
+	// обучающие пары: оценки + ближайшие снапшоты условий
+	raw, err := s.store.TrainingSamples(ctx, u.ID)
+	if err != nil {
+		return nil, err
 	}
 	samples := make([]wellbeing.TrainSample, 0, len(raw))
 	for _, smp := range raw {
@@ -114,10 +131,9 @@ func (s *Server) forecast(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	f, err := s.agg.Forecast(r.Context(), u.Latitude, u.Longitude)
+	f, err := s.agg.Forecast(ctx, u.Latitude, u.Longitude)
 	if err != nil {
-		s.failUser(w, r, u, http.StatusBadGateway, "forecast_failed")
-		return
+		return nil, errForecastSource
 	}
 	if f.DayIndex == nil {
 		f.DayIndex = wellbeing.ForecastDayIndex(f, nil)
@@ -126,11 +142,11 @@ func (s *Server) forecast(w http.ResponseWriter, r *http.Request) {
 	tomorrowIndex := f.DayIndex.Score
 	pred, info := wellbeing.Predict(samples, wellbeing.FeaturesFromForecast(f), tomorrowIndex)
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"user_id":      id,
+	return map[string]any{
+		"user_id":      u.ID,
 		"generated_at": time.Now().UTC(),
 		"prediction":   pred,
 		"model":        info,
 		"tomorrow":     f,
-	})
+	}, nil
 }

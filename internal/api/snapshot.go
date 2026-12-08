@@ -39,17 +39,18 @@ func (s *Server) RunSnapshotter(ctx context.Context, poll time.Duration) {
 // не превращается в тысячу одновременных запросов к источникам,
 // но и не обрабатывается строго по одному. Сетка кэша агрегатора
 // дедуплицирует соседние точки: толпа в одном городе = один fetch.
-func (s *Server) snapshotPass(ctx context.Context) {
+// Возвращает число записанных снапшотов (для админ-маршрута).
+func (s *Server) snapshotPass(ctx context.Context) int64 {
 	start := time.Now()
 	users, err := s.store.ListUsers(ctx)
 	if err != nil {
 		log.Printf("snapshotter: list users: %v", err)
-		return
+		return 0
 	}
 	if len(users) == 0 {
 		metrics.SnapshotPass.Set(time.Since(start).Seconds())
 		metrics.SnapshotUsers.Set(0)
-		return
+		return 0
 	}
 
 	workers := s.cfg.SnapshotWorkers
@@ -87,7 +88,9 @@ func (s *Server) snapshotPass(ctx context.Context) {
 		case <-ctx.Done():
 			close(jobs)
 			wg.Wait()
-			return
+			metrics.SnapshotPass.Set(time.Since(start).Seconds())
+			metrics.SnapshotUsers.Set(float64(written))
+			return written
 		case jobs <- u:
 		}
 	}
@@ -96,6 +99,7 @@ func (s *Server) snapshotPass(ctx context.Context) {
 
 	metrics.SnapshotPass.Set(time.Since(start).Seconds())
 	metrics.SnapshotUsers.Set(float64(written))
+	return written
 }
 
 // snapshotUser — сбор и запись снапшота одного пользователя.

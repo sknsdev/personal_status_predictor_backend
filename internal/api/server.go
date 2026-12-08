@@ -49,6 +49,23 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/users/{id}/backfill", s.backfill)
 	mux.HandleFunc("GET /api/v1/conditions", s.conditions)
 	mux.HandleFunc("GET /api/v1/day-index", s.dayIndex)
+	// админ-API — только при непустом PSP_ADMIN_TOKEN
+	if s.cfg.AdminToken != "" {
+		mux.HandleFunc("GET /api/v1/admin/stats", s.adminStats)
+		mux.HandleFunc("GET /api/v1/admin/users", s.adminUsers)
+		mux.HandleFunc("POST /api/v1/admin/snapshot", s.adminSnapshot)
+		mux.HandleFunc("POST /api/v1/admin/prune", s.adminPrune)
+		mux.HandleFunc("GET /api/v1/admin/users/{id}", s.adminUser)
+		mux.HandleFunc("DELETE /api/v1/admin/users/{id}", s.adminDeleteUser)
+		mux.HandleFunc("POST /api/v1/admin/users/{id}/token/reset", s.adminResetToken)
+		mux.HandleFunc("POST /api/v1/admin/users/{id}/notify", s.adminNotify)
+		mux.HandleFunc("POST /api/v1/admin/users/{id}/backfill", s.adminBackfill)
+		mux.HandleFunc("POST /api/v1/admin/users/{id}/snapshot", s.adminUserSnapshot)
+		mux.HandleFunc("GET /api/v1/admin/users/{id}/conditions", s.adminUserConditions)
+		mux.HandleFunc("GET /api/v1/admin/users/{id}/ratings", s.adminUserRatings)
+		mux.HandleFunc("GET /api/v1/admin/users/{id}/history", s.adminUserHistory)
+		mux.HandleFunc("GET /api/v1/admin/users/{id}/forecast", s.adminUserForecast)
+	}
 	return recoverMW(logMW(corsMW(s.rateMW(mux))))
 }
 

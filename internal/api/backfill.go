@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sync"
 	"time"
@@ -57,6 +59,30 @@ func (s *Server) backfill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	days := s.backfillDays(w, r, u)
+	if days == 0 {
+		return
+	}
+	dates, aqPartial, err := s.backfillCore(r.Context(), u, days)
+	if err != nil {
+		if errors.Is(err, errForecastSource) {
+			s.failUser(w, r, u, http.StatusBadGateway, "forecast_failed")
+		} else {
+			s.failUser(w, r, u, http.StatusInternalServerError, "internal")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user_id":    id,
+		"days":       days,
+		"written":    len(dates),
+		"dates":      dates,
+		"aq_partial": aqPartial,
+	})
+}
+
+// backfillDays — разбор и валидация ?days=N (0 = ошибка уже записана в w).
+func (s *Server) backfillDays(w http.ResponseWriter, r *http.Request, u *model.User) int {
 	days := 30
 	if v := r.URL.Query().Get("days"); v != "" {
 		if n, perr := parseInt(v); perr == nil {
@@ -65,19 +91,23 @@ func (s *Server) backfill(w http.ResponseWriter, r *http.Request) {
 	}
 	if days < 1 || days > s.cfg.BackfillMaxDays {
 		s.failUser(w, r, u, http.StatusBadRequest, "days_range")
-		return
+		return 0
 	}
+	return days
+}
 
+// backfillCore — заполнение истории прошлыми днями (общее для пользовательского
+// и админского маршрутов). Возвращает записанные даты и признак «AQ недоступен».
+func (s *Server) backfillCore(ctx context.Context, u *model.User, days int) ([]string, bool, error) {
 	// какие локальные дни уже покрыты снапшотами — их не дублируем;
 	// окно от начала местного дня (now-7d может быть позже полудня
 	// снапшота backfill, и день бы задвоился)
 	loc := userLocation(u.Timezone)
 	day0 := time.Now().In(loc).AddDate(0, 0, -days)
 	from := time.Date(day0.Year(), day0.Month(), day0.Day(), 0, 0, 0, 0, loc)
-	existing, err := s.store.History(r.Context(), id, from, time.Time{}, 1000)
+	existing, err := s.store.History(ctx, u.ID, from, time.Time{}, 1000)
 	if err != nil {
-		s.failUser(w, r, u, http.StatusInternalServerError, "internal")
-		return
+		return nil, false, err
 	}
 	covered := make(map[string]bool, len(existing))
 	for _, o := range existing {
@@ -94,16 +124,15 @@ func (s *Server) backfill(w http.ResponseWriter, r *http.Request) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		weather, wErr = s.agg.FetchPastDays(r.Context(), u.Latitude, u.Longitude, days)
+		weather, wErr = s.agg.FetchPastDays(ctx, u.Latitude, u.Longitude, days)
 	}()
 	go func() {
 		defer wg.Done()
-		aqDays, aErr = s.agg.FetchPastAQDays(r.Context(), u.Latitude, u.Longitude, days)
+		aqDays, aErr = s.agg.FetchPastAQDays(ctx, u.Latitude, u.Longitude, days)
 	}()
 	wg.Wait()
 	if wErr != nil {
-		s.failUser(w, r, u, http.StatusBadGateway, "forecast_failed")
-		return
+		return nil, false, errForecastSource
 	}
 	// AQ мог не вернуться — это не фатально: снапшоты без блока качества
 	// воздуха всё равно дают погодные признаки.
@@ -136,18 +165,11 @@ func (s *Server) backfill(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		observedAt := localNoonUTC(dw.Date, loc)
-		if ierr := s.store.InsertObservationAt(r.Context(), id, u.Latitude, u.Longitude, observedAt, payload); ierr != nil {
-			logSnapshotErr(id, ierr)
+		if ierr := s.store.InsertObservationAt(ctx, u.ID, u.Latitude, u.Longitude, observedAt, payload); ierr != nil {
+			logSnapshotErr(u.ID, ierr)
 			continue
 		}
 		written = append(written, dw.Date)
 	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"user_id":    id,
-		"days":       days,
-		"written":    len(written),
-		"dates":      written,
-		"aq_partial": aErr != nil,
-	})
+	return written, aErr != nil, nil
 }

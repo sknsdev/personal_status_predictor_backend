@@ -437,7 +437,7 @@ func (s *Store) ExportPairs(ctx context.Context, userID int64) ([]ExportPair, er
 func (s *Store) PruneObservations(ctx context.Context, days int) (int64, error) {
 	tag, err := s.pool.Exec(ctx,
 		`DELETE FROM observations o
-		 WHERE o.observed_at < now() - ($1 || ' days')::interval
+		 WHERE o.observed_at < now() - make_interval(days => $1)
 		   AND NOT EXISTS (
 		       SELECT 1 FROM ratings r
 		       WHERE r.user_id = o.user_id
@@ -448,4 +448,98 @@ func (s *Store) PruneObservations(ctx context.Context, days int) (int64, error) 
 		return 0, err
 	}
 	return tag.RowsAffected(), nil
+}
+
+// ---- админ-слой ----
+
+// Stats — счётчики для дашборда админки.
+type Stats struct {
+	Users        int64      `json:"users"`
+	Observations int64      `json:"observations"`
+	Ratings      int64      `json:"ratings"`
+	LastObsAt    *time.Time `json:"last_observation_at"`
+}
+
+func (s *Store) Stats(ctx context.Context) (Stats, error) {
+	var st Stats
+	err := s.pool.QueryRow(ctx,
+		`SELECT
+		   (SELECT count(*) FROM users),
+		   (SELECT count(*) FROM observations),
+		   (SELECT count(*) FROM ratings),
+		   (SELECT max(observed_at) FROM observations)`).
+		Scan(&st.Users, &st.Observations, &st.Ratings, &st.LastObsAt)
+	if err != nil {
+		return Stats{}, err
+	}
+	return st, nil
+}
+
+// UserStat — пользователь + агрегаты для таблицы админки.
+// model.User встроен: его поля сериализуются инлайн.
+type UserStat struct {
+	model.User
+	RatingsCount int64      `json:"ratings_count"`
+	LastObsAt    *time.Time `json:"last_observation_at"`
+	LastRatingAt *time.Time `json:"last_rating_at"`
+}
+
+const userStatCols = `u.id, u.name, u.latitude, u.longitude, u.timezone, u.locale,
+	u.api_token, u.notify_hour, u.webhook_url, u.created_at, u.updated_at,
+	(SELECT count(*) FROM ratings r WHERE r.user_id = u.id),
+	(SELECT max(observed_at) FROM observations o WHERE o.user_id = u.id),
+	(SELECT max(rated_at) FROM ratings r WHERE r.user_id = u.id)`
+
+func scanUserStat(row pgx.Row) (*UserStat, error) {
+	var us UserStat
+	err := row.Scan(&us.ID, &us.Name, &us.Latitude, &us.Longitude, &us.Timezone, &us.Locale,
+		&us.ApiToken, &us.NotifyHour, &us.WebhookURL, &us.CreatedAt, &us.UpdatedAt,
+		&us.RatingsCount, &us.LastObsAt, &us.LastRatingAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &us, nil
+}
+
+// ListUserStats — все пользователи с агрегатами (таблица админки).
+func (s *Store) ListUserStats(ctx context.Context) ([]UserStat, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT `+userStatCols+` FROM users u ORDER BY u.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]UserStat, 0, 8)
+	for rows.Next() {
+		var us UserStat
+		if err := rows.Scan(&us.ID, &us.Name, &us.Latitude, &us.Longitude, &us.Timezone, &us.Locale,
+			&us.ApiToken, &us.NotifyHour, &us.WebhookURL, &us.CreatedAt, &us.UpdatedAt,
+			&us.RatingsCount, &us.LastObsAt, &us.LastRatingAt); err != nil {
+			return nil, err
+		}
+		out = append(out, us)
+	}
+	return out, rows.Err()
+}
+
+// UserStatByID — один пользователь с агрегатами (карточка админки).
+func (s *Store) UserStatByID(ctx context.Context, id int64) (*UserStat, error) {
+	return scanUserStat(s.pool.QueryRow(ctx,
+		`SELECT `+userStatCols+` FROM users u WHERE u.id = $1`, id))
+}
+
+// DeleteUser — удаление пользователя; наблюдения и оценки уходят
+// каскадом (FK ON DELETE CASCADE).
+func (s *Store) DeleteUser(ctx context.Context, id int64) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
