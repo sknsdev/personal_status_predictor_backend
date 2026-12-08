@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	_ "net/http/pprof" // /debug/pprof на отдельном порту (PSP_PPROF_ADDR)
 	"os"
 	"os/signal"
 	"syscall"
@@ -49,6 +50,16 @@ func main() {
 	}
 	if cfg.OpenAQKey != "" {
 		log.Printf("station AQ source enabled (OpenAQ)")
+	}
+
+	// pprof-эндпоинты на отдельном порту: включается только PSP_PPROF_ADDR
+	if cfg.PprofAddr != "" {
+		go func() {
+			log.Printf("pprof listening on %s", cfg.PprofAddr)
+			if err := http.ListenAndServe(cfg.PprofAddr, nil); err != nil {
+				log.Printf("pprof server: %v", err)
+			}
+		}()
 	}
 
 	// retention: сырые снапшоты старше RetentionDays без оценки рядом — удаляются

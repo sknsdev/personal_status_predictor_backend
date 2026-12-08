@@ -152,6 +152,7 @@ docker compose up -d --build
 | `PSP_CLIMATE_YEARS` | `10` | сколько лет архива усреднять для нормы месяца |
 | `PSP_DIGEST_TICK` | `1m` | период проверки «кому пора отправить дайджест» |
 | `PSP_BACKFILL_MAX_DAYS` | `92` | максимум дней backfill (лимит Open-Meteo past_days) |
+| `PSP_PPROF_ADDR` | пусто (выкл.) | отдельный порт `net/http/pprof` (`/debug/pprof/*`) для профилирования |
 
 ## API
 
@@ -178,6 +179,9 @@ Prometheus-метрики: `psp_http_requests_total` / `psp_http_duration_second
 (по нормализованным маршрутам), `psp_source_fetches_total` (успех/ошибка по
 источникам), `psp_cache_lookups_total` (hit/miss по кэшам), `psp_snapshot_pass_seconds`
 и `psp_snapshot_users`, `psp_digest_sent_total`.
+
+Для живой отладки под нагрузкой — Go-профилировщик на отдельном порту
+(`PSP_PPROF_ADDR`, по умолчанию выключен): `go tool pprof http://<host>:6060/debug/pprof/profile?seconds=30`.
 
 ### `POST /api/v1/users`
 ```bash

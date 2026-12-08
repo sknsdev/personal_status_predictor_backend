@@ -36,6 +36,7 @@ type Config struct {
 	ClimateYears     int           // PSP_CLIMATE_YEARS — окно ретроспективы для нормы (лет)
 	DigestTick       time.Duration // PSP_DIGEST_TICK — период проверки вебхук-дайджестов
 	BackfillMaxDays  int           // PSP_BACKFILL_MAX_DAYS — потолок backfill-запроса (лимит past_days Open-Meteo = 92)
+	PprofAddr        string        // PSP_PPROF_ADDR — отдельный порт net/http/pprof, пусто = выключен
 }
 
 func str(key, def string) string {
@@ -95,6 +96,7 @@ func Load() Config {
 		ClimateTTL:       dur("PSP_CLIMATE_TTL", 24*time.Hour),
 		ClimateYears:     int(f64("PSP_CLIMATE_YEARS", 10)),
 		DigestTick:       dur("PSP_DIGEST_TICK", 1*time.Minute),
+		PprofAddr:        str("PSP_PPROF_ADDR", ""),
 		BackfillMaxDays:  int(f64("PSP_BACKFILL_MAX_DAYS", 92)),
 	}
 }
