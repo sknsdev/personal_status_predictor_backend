@@ -12,30 +12,49 @@ import (
 
 // Client — общий HTTP-клиент с таймаутом для всех внешних источников.
 type Client struct {
-	http *http.Client
+	http      *http.Client
+	firmsKey  string // NASA FIRMS MAP_KEY, пусто = источник выключен
+	openaqKey string // OpenAQ API key, пусто = источник выключен
 }
 
 func NewClient(timeout time.Duration) *Client {
 	return &Client{http: &http.Client{Timeout: timeout}}
 }
 
-// getJSON делает GET с контекстом и декодирует JSON в dst.
-func getJSON(ctx context.Context, hc *http.Client, url string, dst any) error {
+// doGet — GET с контекстом и опциональными заголовками, возвращает тело.
+func doGet(ctx context.Context, hc *http.Client, url string, hdr map[string]string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+		return nil, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("User-Agent", "personal-status-predictor/1.0")
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("request %s: %w", url, err)
+		return nil, fmt.Errorf("request %s: %w", url, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("%s: status %d: %s", url, resp.StatusCode, string(body))
+		return nil, fmt.Errorf("%s: status %d: %s", url, resp.StatusCode, string(body))
 	}
-	if err := json.NewDecoder(resp.Body).Decode(dst); err != nil {
+	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+}
+
+// getJSON делает GET с контекстом и декодирует JSON в dst.
+func getJSON(ctx context.Context, hc *http.Client, url string, dst any) error {
+	return getJSONHdr(ctx, hc, url, nil, dst)
+}
+
+// getJSONHdr — getJSON с дополнительными заголовками (например, X-API-Key).
+func getJSONHdr(ctx context.Context, hc *http.Client, url string, hdr map[string]string, dst any) error {
+	body, err := doGet(ctx, hc, url, hdr)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(body, dst); err != nil {
 		return fmt.Errorf("decode %s: %w", url, err)
 	}
 	return nil

@@ -38,9 +38,20 @@ func main() {
 		log.Printf("global caches warmed (ipg, kp, usgs)")
 	}()
 
+	// фоновый снапшотинг условий всех пользователей
+	snapCtx, snapCancel := context.WithCancel(context.Background())
+	apiServer := api.New(st, agg, cfg)
+	go apiServer.RunSnapshotter(snapCtx, cfg.SnapshotPoll)
+	if cfg.FIRMSKey != "" {
+		log.Printf("fires source enabled (NASA FIRMS)")
+	}
+	if cfg.OpenAQKey != "" {
+		log.Printf("station AQ source enabled (OpenAQ)")
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           api.New(st, agg, cfg).Routes(),
+		Handler:           apiServer.Routes(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -56,6 +67,7 @@ func main() {
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	<-sig
 	log.Printf("shutting down...")
+	snapCancel()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

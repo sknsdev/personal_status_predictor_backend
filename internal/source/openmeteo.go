@@ -23,8 +23,8 @@ func (c *Client) FetchWeather(ctx context.Context, lat, lon float64) (*model.Wea
 		omForecastURL, fnum(lat), fnum(lon))
 
 	var r struct {
-		Timezone         string  `json:"timezone"`
-		UTCOffsetSeconds int     `json:"utc_offset_seconds"`
+		Timezone         string `json:"timezone"`
+		UTCOffsetSeconds int    `json:"utc_offset_seconds"`
 		Current          struct {
 			Time             string  `json:"time"`
 			Temperature2M    float64 `json:"temperature_2m"`
@@ -33,7 +33,7 @@ func (c *Client) FetchWeather(ctx context.Context, lat, lon float64) (*model.Wea
 			SurfacePressure  float64 `json:"surface_pressure"`
 			PressureMSL      float64 `json:"pressure_msl"`
 			WindSpeed10M     float64 `json:"wind_speed_10m"`
-			WindGusts10M    float64 `json:"wind_gusts_10m"`
+			WindGusts10M     float64 `json:"wind_gusts_10m"`
 			WindDirection10M float64 `json:"wind_direction_10m"`
 			CloudCover       float64 `json:"cloud_cover"`
 			Precipitation    float64 `json:"precipitation"`
@@ -45,14 +45,14 @@ func (c *Client) FetchWeather(ctx context.Context, lat, lon float64) (*model.Wea
 			SurfacePressure []float64 `json:"surface_pressure"`
 		} `json:"hourly"`
 		Daily struct {
-			Time            []string  `json:"time"`
-			Sunrise         []string  `json:"sunrise"`
-			Sunset          []string  `json:"sunset"`
+			Time             []string  `json:"time"`
+			Sunrise          []string  `json:"sunrise"`
+			Sunset           []string  `json:"sunset"`
 			DaylightDuration []float64 `json:"daylight_duration"`
-			TempMax         []float64 `json:"temperature_2m_max"`
-			TempMin         []float64 `json:"temperature_2m_min"`
-			PressureMax     []float64 `json:"pressure_msl_max"`
-			PressureMin     []float64 `json:"pressure_msl_min"`
+			TempMax          []float64 `json:"temperature_2m_max"`
+			TempMin          []float64 `json:"temperature_2m_min"`
+			PressureMax      []float64 `json:"pressure_msl_max"`
+			PressureMin      []float64 `json:"pressure_msl_min"`
 		} `json:"daily"`
 	}
 	if err := getJSON(ctx, c.http, u, &r); err != nil {
@@ -65,20 +65,20 @@ func (c *Client) FetchWeather(ctx context.Context, lat, lon float64) (*model.Wea
 	const dayLayout = "2006-01-02"
 
 	w := &model.Weather{
-		Timezone:         r.Timezone,
-		Time:             r.Current.Time,
-		Temperature:       r.Current.Temperature2M,
-		ApparentTemp:     r.Current.ApparentTemp,
-		Humidity:         r.Current.RelativeHumidity,
-		SurfacePressure:  r.Current.SurfacePressure,
-		PressureMSL:      r.Current.PressureMSL,
-		WindSpeed:        r.Current.WindSpeed10M,
-		WindGusts:        r.Current.WindGusts10M,
-		WindDirection:    r.Current.WindDirection10M,
-		CloudCover:       r.Current.CloudCover,
-		Precipitation:    r.Current.Precipitation,
-		WeatherCode:      r.Current.WeatherCode,
-		UVIndex:          r.Current.UVIndex,
+		Timezone:        r.Timezone,
+		Time:            r.Current.Time,
+		Temperature:     r.Current.Temperature2M,
+		ApparentTemp:    r.Current.ApparentTemp,
+		Humidity:        r.Current.RelativeHumidity,
+		SurfacePressure: r.Current.SurfacePressure,
+		PressureMSL:     r.Current.PressureMSL,
+		WindSpeed:       r.Current.WindSpeed10M,
+		WindGusts:       r.Current.WindGusts10M,
+		WindDirection:   r.Current.WindDirection10M,
+		CloudCover:      r.Current.CloudCover,
+		Precipitation:   r.Current.Precipitation,
+		WeatherCode:     r.Current.WeatherCode,
+		UVIndex:         r.Current.UVIndex,
 	}
 
 	// тренд давления за 3 часа

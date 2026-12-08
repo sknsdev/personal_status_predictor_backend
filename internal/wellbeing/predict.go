@@ -124,9 +124,9 @@ type Prediction struct {
 // ModelInfo — как получено предсказание (для прозрачности ответа).
 type ModelInfo struct {
 	Samples    int                `json:"samples"`
-	R2         float64            `json:"r2,omitempty"`         // in-sample, только для регрессии
+	R2         float64            `json:"r2,omitempty"` // in-sample, только для регрессии
 	MeanRating float64            `json:"mean_rating,omitempty"`
-	Weights    map[string]float64 `json:"weights,omitempty"`    // веса регрессии по признакам
+	Weights    map[string]float64 `json:"weights,omitempty"` // веса регрессии по признакам
 }
 
 func clampScore(v float64) float64 {
@@ -141,11 +141,12 @@ func clampScore(v float64) float64 {
 
 // Predict — предсказание самочувствия на завтра.
 // Цепочка деградации при малом числе оценок:
-//   n == 0            → method=index_only: считаем, что пользователь ≈ «средний человек»,
-//                       предсказание = завтрашний индекс качества дня;
-//   0 < n < 5         → method=index_shift: средняя оценка пользователя,
-//                       сдвинутая на разницу индексов завтра/в оценённые дни;
-//   n >= 5            → method=ridge_regression: личная модель на признаках условий.
+//
+//	n == 0            → method=index_only: считаем, что пользователь ≈ «средний человек»,
+//	                    предсказание = завтрашний индекс качества дня;
+//	0 < n < 5         → method=index_shift: средняя оценка пользователя,
+//	                    сдвинутая на разницу индексов завтра/в оценённые дни;
+//	n >= 5            → method=ridge_regression: личная модель на признаках условий.
 func Predict(samples []TrainSample, xTomorrow []float64, tomorrowIndex float64) (Prediction, ModelInfo) {
 	n := len(samples)
 

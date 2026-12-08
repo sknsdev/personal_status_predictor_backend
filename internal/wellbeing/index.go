@@ -30,6 +30,7 @@ type coreVals struct {
 	kp          float64 // эффективный планетарный Kp
 	xrayBall    int     // балл рентгена Солнца по ИПГ (1-5)
 	quakes      int     // землетрясения с M ≥ 4 рядом с точкой
+	fireRisk    float64 // агрегированный риск дыма от пожаров, 0..1
 }
 
 // coreIndex — единый алгоритм скоринга: 100 минус штрафы, каждый с потолком.
@@ -48,10 +49,10 @@ func coreIndex(v coreVals) *model.DayIndex {
 	}
 
 	dev := math.Abs(v.pressureMSL - 1013)
-	pen("pressure_deviation", (dev-8)*0.5, 15)       // заметное отклонение от нормы
-	pen("pressure_trend", (v.trendAbs-1.5)*4, 12)    // резкий перепад за часы (метеопатический триггер)
-	pen("cold", (-5-v.tempMean)*0.8, 20)              // сильный мороз
-	pen("heat", (v.tempMean-30)*0.8, 20)              // сильная жара
+	pen("pressure_deviation", (dev-8)*0.5, 15)    // заметное отклонение от нормы
+	pen("pressure_trend", (v.trendAbs-1.5)*4, 12) // резкий перепад за часы (метеопатический триггер)
+	pen("cold", (-5-v.tempMean)*0.8, 20)          // сильный мороз
+	pen("heat", (v.tempMean-30)*0.8, 20)          // сильная жара
 	if v.humidity > 0 {
 		if v.humidity < 30 {
 			pen("dry_air", (30-v.humidity)*0.25, 5)
@@ -71,6 +72,7 @@ func coreIndex(v coreVals) *model.DayIndex {
 		pen("solar_xray", 4, 4) // вспышка высокого класса
 	}
 	pen("seismic", float64(v.quakes)*3, 9)
+	pen("smoke", v.fireRisk*15, 15) // дым от пожаров: близко и/или с наветренной стороны
 
 	if score < 0 {
 		score = 0
@@ -128,7 +130,65 @@ func DayQualityIndex(c *model.Conditions) *model.DayIndex {
 			}
 		}
 	}
+	v.fireRisk = fireRisk(c)
 	return coreIndex(v)
+}
+
+// fireRisk — агрегированный риск дыма от пожаров (0..1).
+// Ближние очаги дают больший вклад; очаг в направлении, ОТКУДА дует ветер
+// (наветренный), тяжелее ×1.5 — его дым несёт к пользователю.
+func fireRisk(c *model.Conditions) float64 {
+	if c.Fires == nil || c.Location == nil || len(c.Fires.Fires) == 0 {
+		return 0
+	}
+	const effectiveKm = 400.0 // дальше дыму добираться сложно (если не мегапожар)
+	var sum float64
+	for _, f := range c.Fires.Fires {
+		if f.DistanceKm > effectiveKm {
+			continue
+		}
+		base := 1 - f.DistanceKm/effectiveKm
+		if base <= 0 {
+			continue
+		}
+		if c.Weather != nil && c.Weather.WindSpeed > 5 {
+			// ветер дует С направления WindDirection; очаг в той же стороне от нас?
+			fireBearing := bearingDeg(c.Location.Latitude, c.Location.Longitude, f.Latitude, f.Longitude)
+			if angDiffDeg(fireBearing, c.Weather.WindDirection) < 60 {
+				base *= 1.5
+			}
+		}
+		sum += base
+	}
+	if sum > 5 {
+		sum = 5
+	}
+	return sum / 5
+}
+
+// bearingDeg — азимут из точки 1 в точку 2 (0 = север, по часовой).
+func bearingDeg(lat1, lon1, lat2, lon2 float64) float64 {
+	rad := math.Pi / 180
+	φ1, λ1, φ2, λ2 := lat1*rad, lon1*rad, lat2*rad, lon2*rad
+	y := math.Sin(λ2-λ1) * math.Cos(φ2)
+	x := math.Cos(φ1)*math.Sin(φ2) - math.Sin(φ1)*math.Cos(φ2)*math.Cos(λ2-λ1)
+	b := math.Atan2(y, x) / rad
+	if b < 0 {
+		b += 360
+	}
+	return b
+}
+
+// angDiffDeg — минимальная угловая разница двух азимутов, 0..180.
+func angDiffDeg(a, b float64) float64 {
+	d := math.Abs(a - b)
+	for d > 360 {
+		d -= 360
+	}
+	if d > 180 {
+		d = 360 - d
+	}
+	return d
 }
 
 // ForecastDayIndex — индекс качества дня для завтрашнего прогноза.

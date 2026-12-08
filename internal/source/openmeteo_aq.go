@@ -23,19 +23,19 @@ func (c *Client) FetchAirQuality(ctx context.Context, lat, lon float64) (*model.
 	var r struct {
 		UTCOffsetSeconds int `json:"utc_offset_seconds"`
 		Hourly           struct {
-			Time            []string  `json:"time"`
-			PM10            []float64 `json:"pm10"`
-			PM25            []float64 `json:"pm2_5"`
-			CO              []float64 `json:"carbon_monoxide"`
-			NO2             []float64 `json:"nitrogen_dioxide"`
-			SO2             []float64 `json:"sulphur_dioxide"`
-			Ozone           []float64 `json:"ozone"`
-			Dust            []float64 `json:"dust"`
-			EuropeanAQI     []float64 `json:"european_aqi"`
-			AlderPollen     []float64 `json:"alder_pollen"`
-			BirchPollen     []float64 `json:"birch_pollen"`
-			GrassPollen     []float64 `json:"grass_pollen"`
-			RagweedPollen   []float64 `json:"ragweed_pollen"`
+			Time          []string  `json:"time"`
+			PM10          []float64 `json:"pm10"`
+			PM25          []float64 `json:"pm2_5"`
+			CO            []float64 `json:"carbon_monoxide"`
+			NO2           []float64 `json:"nitrogen_dioxide"`
+			SO2           []float64 `json:"sulphur_dioxide"`
+			Ozone         []float64 `json:"ozone"`
+			Dust          []float64 `json:"dust"`
+			EuropeanAQI   []float64 `json:"european_aqi"`
+			AlderPollen   []float64 `json:"alder_pollen"`
+			BirchPollen   []float64 `json:"birch_pollen"`
+			GrassPollen   []float64 `json:"grass_pollen"`
+			RagweedPollen []float64 `json:"ragweed_pollen"`
 		} `json:"hourly"`
 	}
 	if err := getJSON(ctx, c.http, u, &r); err != nil {

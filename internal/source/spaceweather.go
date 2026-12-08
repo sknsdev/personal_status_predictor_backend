@@ -34,8 +34,8 @@ func (c *Client) FetchIPG(ctx context.Context) (*model.IPGStatus, error) {
 		return nil, err
 	}
 	return &model.IPGStatus{
-		Xray: model.IPGField{Time: r.Xray.Time, Ball: r.Xray.Ball, Description: r.Xray.Description},
-		Magnetic: model.IPGField{Time: r.Magnit.Time, Kp: r.Magnit.Kp, Description: r.Magnit.Description},
+		Xray:      model.IPGField{Time: r.Xray.Time, Ball: r.Xray.Ball, Description: r.Xray.Description},
+		Magnetic:  model.IPGField{Time: r.Magnit.Time, Kp: r.Magnit.Kp, Description: r.Magnit.Description},
 		Particles: model.IPGField{Time: r.Particles.Time, Ball: r.Particles.Ball, Description: r.Particles.Description},
 	}, nil
 }
@@ -43,9 +43,9 @@ func (c *Client) FetchIPG(ctx context.Context) (*model.IPGStatus, error) {
 // FetchKp — планетарный Kp-индекс (NOAA SWPC), минутная серия, берём последний элемент.
 func (c *Client) FetchKp(ctx context.Context) (*model.KpIndex, error) {
 	var r []struct {
-		TimeTag      string  `json:"time_tag"`
-		KpIndex      int     `json:"kp_index"`
-		EstimatedKp  float64 `json:"estimated_kp"`
+		TimeTag     string  `json:"time_tag"`
+		KpIndex     int     `json:"kp_index"`
+		EstimatedKp float64 `json:"estimated_kp"`
 	}
 	if err := getJSON(ctx, c.http, swpcKpURL, &r); err != nil {
 		return nil, err

@@ -1,8 +1,10 @@
 package config
 
 import (
+	"bufio"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -19,6 +21,13 @@ type Config struct {
 	SeismicRadiusKm  float64       // PSP_SEISMIC_RADIUS_KM — радиус отбора землетрясений
 	SeismicLimit     int           // PSP_SEISMIC_LIMIT — максимальное число событий в ответе
 	ForecastTTL      time.Duration // PSP_FORECAST_TTL — кэш прогноза «завтра» по ячейке сетки
+	FIRMSKey         string        // PSP_FIRMS_KEY — NASA FIRMS (пожары), пусто = источник выключен
+	FireRadiusKm     float64       // PSP_FIRE_RADIUS_KM — радиус отбора пожаров
+	FireLimit        int           // PSP_FIRE_LIMIT — максимум очагов в ответе
+	FireTTL          time.Duration // PSP_FIRE_TTL — кэш пожаров по ячейке
+	OpenAQKey        string        // PSP_OPENAQ_KEY — OpenAQ (станции AQ), пусто = источник выключен
+	OpenAQRadiusM    int           // PSP_OPENAQ_RADIUS_M — радиус поиска станции
+	SnapshotPoll     time.Duration // PSP_SNAPSHOT_POLL — период фонового снапшотинга всех пользователей
 }
 
 func str(key, def string) string {
@@ -51,6 +60,7 @@ func f64(key string, def float64) float64 {
 }
 
 func Load() Config {
+	loadDotEnv(".env") // локальные ключи; переменные окружения имеют приоритет
 	return Config{
 		HTTPAddr:         str("PSP_HTTP_ADDR", ":8080"),
 		DBURL:            str("PSP_DB_URL", "postgres://psp:psp@localhost:5432/psp?sslmode=disable"),
@@ -63,5 +73,41 @@ func Load() Config {
 		SeismicRadiusKm:  f64("PSP_SEISMIC_RADIUS_KM", 1000),
 		SeismicLimit:     int(f64("PSP_SEISMIC_LIMIT", 10)),
 		ForecastTTL:      dur("PSP_FORECAST_TTL", 30*time.Minute),
+		FIRMSKey:         str("PSP_FIRMS_KEY", ""),
+		FireRadiusKm:     f64("PSP_FIRE_RADIUS_KM", 500),
+		FireLimit:        int(f64("PSP_FIRE_LIMIT", 20)),
+		FireTTL:          dur("PSP_FIRE_TTL", 30*time.Minute),
+		OpenAQKey:        str("PSP_OPENAQ_KEY", ""),
+		OpenAQRadiusM:    int(f64("PSP_OPENAQ_RADIUS_M", 25000)),
+		SnapshotPoll:     dur("PSP_SNAPSHOT_POLL", 5*time.Minute),
+	}
+}
+
+// loadDotEnv — минимальный загрузчик .env: KEY=VALUE построчно,
+// уже установленные переменные окружения не перезаписывает.
+func loadDotEnv(path string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return // нет файла — просто работаем с окружением
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		if k == "" {
+			continue
+		}
+		if _, exists := os.LookupEnv(k); !exists {
+			_ = os.Setenv(k, v)
+		}
 	}
 }

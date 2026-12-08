@@ -88,6 +88,26 @@ func (s *Store) GetUser(ctx context.Context, id int64) (*model.User, error) {
 	return scanUser(row)
 }
 
+// ListUsers — все пользователи (для фонового снапшотинга).
+func (s *Store) ListUsers(ctx context.Context) ([]model.User, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, name, latitude, longitude, timezone, created_at, updated_at
+		 FROM users ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.User, 0, 8)
+	for rows.Next() {
+		var u model.User
+		if err := rows.Scan(&u.ID, &u.Name, &u.Latitude, &u.Longitude, &u.Timezone, &u.CreatedAt, &u.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
 // UpdateUserGeo обновляет только переданные поля (nil — не трогать).
 func (s *Store) UpdateUserGeo(ctx context.Context, id int64, name *string, lat, lon *float64, tz *string) (*model.User, error) {
 	cur, err := s.GetUser(ctx, id)

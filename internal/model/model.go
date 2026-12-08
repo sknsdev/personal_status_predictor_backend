@@ -15,28 +15,28 @@ type User struct {
 
 // Weather — текущая погода (Open-Meteo).
 type Weather struct {
-	Timezone         string  `json:"timezone"`
-	Time             string  `json:"time"`
-	Temperature      float64 `json:"temperature_c"`
-	ApparentTemp     float64 `json:"apparent_temperature_c"`
-	Humidity         float64 `json:"humidity_pct"`
-	SurfacePressure  float64 `json:"surface_pressure_hpa"`
-	PressureMSL      float64 `json:"pressure_msl_hpa"`
-	PressureTrend3h  float64 `json:"pressure_trend_3h_hpa"` // + рост, − падение (метеопатический триггер)
-	WindSpeed        float64 `json:"wind_speed_kmh"`
-	WindGusts        float64 `json:"wind_gusts_kmh"`
-	WindDirection    float64 `json:"wind_direction_deg"`
-	CloudCover       float64 `json:"cloud_cover_pct"`
-	Precipitation    float64 `json:"precipitation_mm"`
-	WeatherCode      int     `json:"weather_code"`
-	UVIndex          float64 `json:"uv_index"`
-	Sunrise          string  `json:"sunrise"`
-	Sunset           string  `json:"sunset"`
-	DaylightSeconds  float64 `json:"daylight_seconds"`
-	TempMin          float64 `json:"temp_min_c"`
-	TempMax          float64 `json:"temp_max_c"`
-	PressureMinMSL   float64 `json:"pressure_msl_min_hpa"`
-	PressureMaxMSL   float64 `json:"pressure_msl_max_hpa"`
+	Timezone        string  `json:"timezone"`
+	Time            string  `json:"time"`
+	Temperature     float64 `json:"temperature_c"`
+	ApparentTemp    float64 `json:"apparent_temperature_c"`
+	Humidity        float64 `json:"humidity_pct"`
+	SurfacePressure float64 `json:"surface_pressure_hpa"`
+	PressureMSL     float64 `json:"pressure_msl_hpa"`
+	PressureTrend3h float64 `json:"pressure_trend_3h_hpa"` // + рост, − падение (метеопатический триггер)
+	WindSpeed       float64 `json:"wind_speed_kmh"`
+	WindGusts       float64 `json:"wind_gusts_kmh"`
+	WindDirection   float64 `json:"wind_direction_deg"`
+	CloudCover      float64 `json:"cloud_cover_pct"`
+	Precipitation   float64 `json:"precipitation_mm"`
+	WeatherCode     int     `json:"weather_code"`
+	UVIndex         float64 `json:"uv_index"`
+	Sunrise         string  `json:"sunrise"`
+	Sunset          string  `json:"sunset"`
+	DaylightSeconds float64 `json:"daylight_seconds"`
+	TempMin         float64 `json:"temp_min_c"`
+	TempMax         float64 `json:"temp_max_c"`
+	PressureMinMSL  float64 `json:"pressure_msl_min_hpa"`
+	PressureMaxMSL  float64 `json:"pressure_msl_max_hpa"`
 }
 
 // AirQuality — качество воздуха и пыльца (Open-Meteo / CAMS).
@@ -63,8 +63,8 @@ type IPGField struct {
 
 // IPGStatus — оперативная сводка ИПГ: рентген Солнца, магнитное поле, протоны.
 type IPGStatus struct {
-	Xray     IPGField `json:"xray"`
-	Magnetic IPGField `json:"magnetic"`
+	Xray      IPGField `json:"xray"`
+	Magnetic  IPGField `json:"magnetic"`
 	Particles IPGField `json:"particles"`
 }
 
@@ -95,6 +95,40 @@ type Seismic struct {
 	Events    []QuakeEvent `json:"events"`
 }
 
+// Fire — активный очаг пожара (NASA FIRMS, VIIRS).
+type Fire struct {
+	Latitude   float64 `json:"latitude"`
+	Longitude  float64 `json:"longitude"`
+	BrightTi4  float64 `json:"bright_ti4"` // яркость очага, К (~329–367)
+	FRP        float64 `json:"frp_mw"`     // радиационная мощность, МВт
+	Confidence string  `json:"confidence,omitempty"`
+	Satellite  string  `json:"satellite,omitempty"`
+	AcquiredAt string  `json:"acquired_at,omitempty"` // UTC RFC3339
+	DistanceKm float64 `json:"distance_km"`
+}
+
+// Fires — пожарная обстановка вокруг пользователя.
+// Count — все очаги в радиусе, Fires — ближайшие limit для ответа.
+type Fires struct {
+	FetchedAt time.Time `json:"fetched_at"`
+	RadiusKm  float64   `json:"radius_km"`
+	Count     int       `json:"count"`
+	NearestKm float64   `json:"nearest_km,omitempty"`
+	MaxFRP    float64   `json:"max_frp_mw,omitempty"`
+	Fires     []Fire    `json:"fires"`
+}
+
+// StationAQ — свежие инструментальные замеры с ближайшей станции
+// мониторинга качества воздуха (OpenAQ). Только значения не старше 48 ч;
+// ключ — имя параметра (pm25/pm10/o3/no2/so2/co), значения в мкг/м³.
+type StationAQ struct {
+	StationID  int64              `json:"station_id"`
+	Name       string             `json:"name"`
+	DistanceKm float64            `json:"distance_km"`
+	UpdatedAt  time.Time          `json:"updated_at"` // самый свежий из замеров
+	Values     map[string]float64 `json:"values"`
+}
+
 // Location — точка, для которой собраны условия.
 type Location struct {
 	Latitude  float64 `json:"latitude"`
@@ -106,13 +140,15 @@ type Location struct {
 // Каждый блок независим: отказ источника не ломает ответ,
 // ошибка попадает в Errors, остальное отдаётся.
 type Conditions struct {
-	Location     *Location       `json:"location"`
-	FetchedAt    time.Time       `json:"fetched_at"`
-	Weather      *Weather       `json:"weather,omitempty"`
-	AirQuality   *AirQuality     `json:"air_quality,omitempty"`
-	SpaceWeather *SpaceWeather   `json:"space_weather,omitempty"`
-	Seismic      *Seismic       `json:"seismic,omitempty"`
-	DayIndex     *DayIndex      `json:"day_index,omitempty"` // индекс качества дня, считается из блоков выше
+	Location     *Location         `json:"location"`
+	FetchedAt    time.Time         `json:"fetched_at"`
+	Weather      *Weather          `json:"weather,omitempty"`
+	AirQuality   *AirQuality       `json:"air_quality,omitempty"`
+	StationAQ    *StationAQ        `json:"station_aq,omitempty"` // инструментальные замеры ближайшей станции
+	SpaceWeather *SpaceWeather     `json:"space_weather,omitempty"`
+	Seismic      *Seismic          `json:"seismic,omitempty"`
+	Fires        *Fires            `json:"fires,omitempty"`
+	DayIndex     *DayIndex         `json:"day_index,omitempty"` // индекс качества дня, считается из блоков выше
 	Errors       map[string]string `json:"errors,omitempty"`
 }
 

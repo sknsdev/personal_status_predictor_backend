@@ -20,17 +20,17 @@ func (c *Client) FetchWeatherForecast(ctx context.Context, lat, lon float64) (*m
 	var r struct {
 		UTCOffsetSeconds int `json:"utc_offset_seconds"`
 		Daily            struct {
-			Time            []string  `json:"time"`
-			Sunrise         []string  `json:"sunrise"`
-			Sunset          []string  `json:"sunset"`
+			Time             []string  `json:"time"`
+			Sunrise          []string  `json:"sunrise"`
+			Sunset           []string  `json:"sunset"`
 			DaylightDuration []float64 `json:"daylight_duration"`
-			TempMax         []float64 `json:"temperature_2m_max"`
-			TempMin         []float64 `json:"temperature_2m_min"`
-			PressureMax     []float64 `json:"pressure_msl_max"`
-			PressureMin     []float64 `json:"pressure_msl_min"`
-			PrecipSum       []float64 `json:"precipitation_sum"`
-			WindMax         []float64 `json:"wind_speed_10m_max"`
-			UVMax           []float64 `json:"uv_index_max"`
+			TempMax          []float64 `json:"temperature_2m_max"`
+			TempMin          []float64 `json:"temperature_2m_min"`
+			PressureMax      []float64 `json:"pressure_msl_max"`
+			PressureMin      []float64 `json:"pressure_msl_min"`
+			PrecipSum        []float64 `json:"precipitation_sum"`
+			WindMax          []float64 `json:"wind_speed_10m_max"`
+			UVMax            []float64 `json:"uv_index_max"`
 		} `json:"daily"`
 	}
 	if err := getJSON(ctx, c.http, u, &r); err != nil {
@@ -38,7 +38,7 @@ func (c *Client) FetchWeatherForecast(ctx context.Context, lat, lon float64) (*m
 	}
 
 	tomorrow := time.Now().UTC().
-		Add(time.Duration(r.UTCOffsetSeconds) * time.Second).
+		Add(time.Duration(r.UTCOffsetSeconds)*time.Second).
 		AddDate(0, 0, 1).Format("2006-01-02")
 
 	for i, d := range r.Daily.Time {
@@ -86,12 +86,12 @@ func (c *Client) FetchAQForecast(ctx context.Context, lat, lon float64) (*model.
 	var r struct {
 		UTCOffsetSeconds int `json:"utc_offset_seconds"`
 		Hourly           struct {
-			Time        []string  `json:"time"`
-			EuropeanAQI []float64 `json:"european_aqi"`
-			PM25        []float64 `json:"pm2_5"`
-			AlderPollen []float64 `json:"alder_pollen"`
-			BirchPollen []float64 `json:"birch_pollen"`
-			GrassPollen []float64 `json:"grass_pollen"`
+			Time          []string  `json:"time"`
+			EuropeanAQI   []float64 `json:"european_aqi"`
+			PM25          []float64 `json:"pm2_5"`
+			AlderPollen   []float64 `json:"alder_pollen"`
+			BirchPollen   []float64 `json:"birch_pollen"`
+			GrassPollen   []float64 `json:"grass_pollen"`
 			RagweedPollen []float64 `json:"ragweed_pollen"`
 		} `json:"hourly"`
 	}
@@ -100,7 +100,7 @@ func (c *Client) FetchAQForecast(ctx context.Context, lat, lon float64) (*model.
 	}
 
 	tomorrow := time.Now().UTC().
-		Add(time.Duration(r.UTCOffsetSeconds) * time.Second).
+		Add(time.Duration(r.UTCOffsetSeconds)*time.Second).
 		AddDate(0, 0, 1).Format("2006-01-02")
 
 	var eaqiSum, pm25Sum, pollenMax float64
