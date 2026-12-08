@@ -14,14 +14,17 @@ const minRegressionSamples = 5
 const ridgeLambda = 2.0
 
 // FeatureNames — порядок признаков в векторе модели (bias первый).
+// Астро-признаки в конце: они проверяют гипотезу, а не «известно» влияют.
 var FeatureNames = []string{
 	"bias", "day_index", "temp_mean", "pressure_dev", "precip",
 	"wind", "uv", "daylight", "eaqi", "pm2_5", "pollen", "kp",
+	"moon_illum", "retro_count", "aspects", "stress_aspects",
 }
 
 // scaleFeatures — общий вектор признаков (порядок = FeatureNames).
 // Масштабы подобраны так, чтобы типичные значения были порядка единицы.
-func scaleFeatures(idx, tempMean, pressureMSL, precip, wind, uv, daylightH, eaqi, pm25, pollen, kp float64) []float64 {
+func scaleFeatures(idx, tempMean, pressureMSL, precip, wind, uv, daylightH, eaqi, pm25, pollen, kp,
+	moonIllum, retroCount, aspectCount, stressAspects float64) []float64 {
 	return []float64{
 		1,
 		idx / 20,
@@ -35,13 +38,25 @@ func scaleFeatures(idx, tempMean, pressureMSL, precip, wind, uv, daylightH, eaqi
 		pm25 / 30,
 		pollen / 100,
 		kp / 5,
+		moonIllum * 2,
+		retroCount / 3,
+		aspectCount / 10,
+		stressAspects / 5,
 	}
+}
+
+// astroFeatures — астро-часть вектора (нули, если блока нет).
+func astroFeatures(a *model.Astro) (illum, retro, aspects, stress float64) {
+	if a == nil {
+		return 0, 0, 0, 0
+	}
+	return a.MoonIllumination, float64(a.RetroCount), float64(a.AspectCount), float64(a.StressAspects)
 }
 
 // FeaturesFromConditions — вектор признаков из снапшота условий (обучающая пара).
 func FeaturesFromConditions(c *model.Conditions) []float64 {
 	if c == nil {
-		return scaleFeatures(50, 15, 1013, 0, 10, 3, 12, 20, 10, 0, 2)
+		return scaleFeatures(50, 15, 1013, 0, 10, 3, 12, 20, 10, 0, 2, 0.5, 1, 15, 4)
 	}
 	idx := DayQualityIndex(c).Score
 	var tempMean, pressure, precip, wind, uv, daylightH float64
@@ -74,14 +89,15 @@ func FeaturesFromConditions(c *model.Conditions) []float64 {
 			kp = c.SpaceWeather.KpLatest.Kp
 		}
 	}
-	return scaleFeatures(idx, tempMean, pressure, precip, wind, uv, daylightH, eaqi, pm25, pollen, kp)
+	illum, retro, aspects, stress := astroFeatures(c.Astro)
+	return scaleFeatures(idx, tempMean, pressure, precip, wind, uv, daylightH, eaqi, pm25, pollen, kp, illum, retro, aspects, stress)
 }
 
 // FeaturesFromForecast — вектор признаков на завтра (точка предсказания).
 // Порядок признаков совпадает с FeaturesFromConditions.
 func FeaturesFromForecast(f *model.ForecastDay) []float64 {
 	if f == nil {
-		return scaleFeatures(50, 15, 1013, 0, 10, 3, 12, 20, 10, 0, 2)
+		return scaleFeatures(50, 15, 1013, 0, 10, 3, 12, 20, 10, 0, 2, 0.5, 1, 15, 4)
 	}
 	var idx float64 = 50
 	if f.DayIndex != nil {
@@ -103,7 +119,8 @@ func FeaturesFromForecast(f *model.ForecastDay) []float64 {
 		pm25 = f.AQForecast.PM25
 		pollen = f.AQForecast.PollenSum
 	}
-	return scaleFeatures(idx, tempMean, pressure, precip, wind, uv, daylightH, eaqi, pm25, pollen, f.KpAssumed)
+	illum, retro, aspects, stress := astroFeatures(f.Astro)
+	return scaleFeatures(idx, tempMean, pressure, precip, wind, uv, daylightH, eaqi, pm25, pollen, f.KpAssumed, illum, retro, aspects, stress)
 }
 
 // TrainSample — обучающая пара: вектор признаков дня → оценка пользователя.

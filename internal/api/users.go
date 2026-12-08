@@ -7,19 +7,22 @@ import (
 	"strconv"
 	"time"
 
+	"psp/internal/astro"
 	"psp/internal/i18n"
 	"psp/internal/store"
 )
 
-// createUser — регистрация: имя, координаты, опционально локаль.
+// createUser — регистрация: имя, координаты, опционально локаль и дата рождения.
 // Таймзона резолвится по координатам (IANA из ответа погоды),
-// локаль — нормализуется к поддержанному языку (ru-RU → ru).
+// локаль — нормализуется к поддержанному языку (ru-RU → ru),
+// по birth_date вычисляется солнечный знак (тропический, локальный счёт).
 func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name      string  `json:"name"`
 		Latitude  float64 `json:"latitude"`
 		Longitude float64 `json:"longitude"`
-		Locale    string  `json:"locale"` // опционально: en, ru, ru-RU, …
+		Locale    string  `json:"locale"`     // опционально: en, ru, ru-RU, …
+		BirthDate *string `json:"birth_date"` // опционально: YYYY-MM-DD
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		s.fail(w, r, http.StatusBadRequest, "invalid_json")
@@ -33,15 +36,37 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "invalid_coords")
 		return
 	}
+	birthDate, sunSign, ok := s.resolveBirthDate(w, r, req.BirthDate)
+	if !ok {
+		return
+	}
 	locale := i18n.Get(req.Locale).Language
 	tz := s.agg.TimezoneAt(r.Context(), req.Latitude, req.Longitude)
 
-	u, err := s.store.CreateUser(r.Context(), req.Name, req.Latitude, req.Longitude, tz, locale)
+	u, err := s.store.CreateUser(r.Context(), req.Name, req.Latitude, req.Longitude, tz, locale, birthDate, sunSign)
 	if err != nil {
 		s.fail(w, r, http.StatusInternalServerError, "internal")
 		return
 	}
 	writeJSON(w, http.StatusCreated, u)
+}
+
+// resolveBirthDate валидирует дату рождения и вычисляет солнечный знак.
+// nil-указатель — не задан (не трогаем); "" — очистить; иначе YYYY-MM-DD.
+func (s *Server) resolveBirthDate(w http.ResponseWriter, r *http.Request, bd *string) (*string, string, bool) {
+	if bd == nil {
+		return nil, "", true
+	}
+	if *bd == "" {
+		empty := ""
+		return &empty, "", true
+	}
+	sign, err := astro.SunSignAt(*bd)
+	if err != nil {
+		s.fail(w, r, http.StatusBadRequest, "birth_date_invalid")
+		return nil, "", false
+	}
+	return bd, sign, true
 }
 
 func (s *Server) getUser(w http.ResponseWriter, r *http.Request) {
@@ -93,6 +118,7 @@ func (s *Server) patchUser(w http.ResponseWriter, r *http.Request) {
 		Latitude  *float64 `json:"latitude"`
 		Longitude *float64 `json:"longitude"`
 		Locale    *string  `json:"locale"`
+		BirthDate *string  `json:"birth_date"` // null/нет — не трогать; "" — очистить
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		s.fail(w, r, http.StatusBadRequest, "invalid_json")
@@ -100,6 +126,10 @@ func (s *Server) patchUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Latitude != nil && req.Longitude != nil && !validCoords(*req.Latitude, *req.Longitude) {
 		s.fail(w, r, http.StatusBadRequest, "invalid_coords")
+		return
+	}
+	birthDate, sunSign, ok := s.resolveBirthDate(w, r, req.BirthDate)
+	if !ok {
 		return
 	}
 
@@ -116,7 +146,7 @@ func (s *Server) patchUser(w http.ResponseWriter, r *http.Request) {
 		tz = &v
 	}
 
-	u, err := s.store.UpdateUser(r.Context(), id, req.Name, req.Latitude, req.Longitude, tz, locale)
+	u, err := s.store.UpdateUser(r.Context(), id, req.Name, req.Latitude, req.Longitude, tz, locale, birthDate, sunSign)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			s.fail(w, r, http.StatusNotFound, "user_not_found")

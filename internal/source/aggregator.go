@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"psp/internal/astro"
 	"psp/internal/cache"
 	"psp/internal/config"
 	"psp/internal/metrics"
@@ -29,6 +30,7 @@ type Aggregator struct {
 
 	kpForecastCache *cache.TTL[float64] // прогнозный Kp SWPC по дате
 	forecastCache   *cache.TTL[*model.ForecastDay]
+	horoscopeCache  *cache.TTL[*model.Horoscope]
 
 	gridStep        float64
 	seismicRadiusKm float64
@@ -48,6 +50,7 @@ func NewAggregator(cfg config.Config) *Aggregator {
 		kpCache:         cache.Named[*model.KpIndex]("kp", cfg.GlobalTTL),
 		kpForecastCache: cache.Named[float64]("kp_forecast", cfg.GlobalTTL),
 		forecastCache:   cache.Named[*model.ForecastDay]("forecast", cfg.ForecastTTL),
+		horoscopeCache:  cache.Named[*model.Horoscope]("horoscope", cfg.GlobalTTL),
 		climate:         &climateSource{cache: cache.Named[*model.ClimateNormals]("climate", cfg.ClimateTTL), years: cfg.ClimateYears},
 		gridStep:        cfg.GridStep,
 		seismicRadiusKm: cfg.SeismicRadiusKm,
@@ -161,6 +164,9 @@ func (a *Aggregator) Conditions(ctx context.Context, lat, lon float64) *model.Co
 		apply(conds)
 	}
 	conds.Errors = errs // nil, если ошибок не было
+	// Астроблок — локальный детерминированный счёт (без внешних API),
+	// поэтому не участвует в fan-out и не может «отказать».
+	conds.Astro = astro.Compute(time.Now().UTC())
 	conds.DayIndex = wellbeing.DayQualityIndex(conds)
 	return conds
 }
@@ -265,6 +271,13 @@ func (a *Aggregator) Forecast(ctx context.Context, lat, lon float64) (*model.For
 			}
 		}
 		f.DayIndex = wellbeing.ForecastDayIndex(f, climate)
+		// астроблок завтра — полдень прогнозного дня (масштаб солнечной
+		// геометрии на день, знаки/ретро не меняются в течение суток)
+		if wf != nil {
+			if day, derr := time.Parse("2006-01-02", wf.Date); derr == nil {
+				f.Astro = astro.Compute(time.Date(day.Year(), day.Month(), day.Day(), 12, 0, 0, 0, time.UTC))
+			}
+		}
 		return f, nil
 	})
 }

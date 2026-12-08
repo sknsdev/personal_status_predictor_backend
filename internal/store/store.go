@@ -65,7 +65,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 func scanUser(row pgx.Row) (*model.User, error) {
 	var u model.User
 	err := row.Scan(&u.ID, &u.Name, &u.Latitude, &u.Longitude, &u.Timezone, &u.Locale,
-		&u.ApiToken, &u.NotifyHour, &u.WebhookURL, &u.CreatedAt, &u.UpdatedAt)
+		&u.ApiToken, &u.NotifyHour, &u.WebhookURL, &u.BirthDate, &u.SunSign, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -76,7 +76,8 @@ func scanUser(row pgx.Row) (*model.User, error) {
 }
 
 // userCols — стабильный список колонок users для всех запросов.
-const userCols = `id, name, latitude, longitude, timezone, locale, api_token, notify_hour, webhook_url, created_at, updated_at`
+// birth_date::text — YYYY-MM-DD; COALESCE для nullable sun_sign.
+const userCols = `id, name, latitude, longitude, timezone, locale, api_token, notify_hour, webhook_url, birth_date::text, COALESCE(sun_sign, ''), created_at, updated_at`
 
 // newToken — случайный API-токен (32 hex-символа).
 func newToken() string {
@@ -89,7 +90,9 @@ func newToken() string {
 	return hex.EncodeToString(b[:])
 }
 
-func (s *Store) CreateUser(ctx context.Context, name string, lat, lon float64, tz, locale string) (*model.User, error) {
+// CreateUser — birthDate "YYYY-MM-DD" или nil; sunSign вычисляет вызывающий
+// (internal/astro.SunSignAt), store остаётся чистым SQL-слоем.
+func (s *Store) CreateUser(ctx context.Context, name string, lat, lon float64, tz, locale string, birthDate *string, sunSign string) (*model.User, error) {
 	if tz == "" {
 		tz = "UTC"
 	}
@@ -97,11 +100,19 @@ func (s *Store) CreateUser(ctx context.Context, name string, lat, lon float64, t
 		locale = "en"
 	}
 	row := s.pool.QueryRow(ctx,
-		`INSERT INTO users (name, latitude, longitude, timezone, locale, api_token)
-		 VALUES ($1, $2, $3, $4, $5, $6)
+		`INSERT INTO users (name, latitude, longitude, timezone, locale, api_token, birth_date, sun_sign)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		 RETURNING `+userCols,
-		name, lat, lon, tz, locale, newToken())
+		name, lat, lon, tz, locale, newToken(), birthDate, sunSignOrNULL(sunSign))
 	return scanUser(row)
+}
+
+// sunSignOrNULL — пустой знак хранится как NULL.
+func sunSignOrNULL(sign string) any {
+	if sign == "" {
+		return nil
+	}
+	return sign
 }
 
 func (s *Store) GetUser(ctx context.Context, id int64) (*model.User, error) {
@@ -138,7 +149,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]model.User, error) {
 	for rows.Next() {
 		var u model.User
 		if err := rows.Scan(&u.ID, &u.Name, &u.Latitude, &u.Longitude, &u.Timezone, &u.Locale,
-			&u.ApiToken, &u.NotifyHour, &u.WebhookURL, &u.CreatedAt, &u.UpdatedAt); err != nil {
+			&u.ApiToken, &u.NotifyHour, &u.WebhookURL, &u.BirthDate, &u.SunSign, &u.CreatedAt, &u.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -147,7 +158,9 @@ func (s *Store) ListUsers(ctx context.Context) ([]model.User, error) {
 }
 
 // UpdateUser обновляет только переданные поля (nil — не трогать).
-func (s *Store) UpdateUser(ctx context.Context, id int64, name *string, lat, lon *float64, tz, locale *string) (*model.User, error) {
+// birthDate: nil — не трогать; *"" — очистить; *"YYYY-MM-DD" — установить
+// (sunSign пересчитывает вызывающий).
+func (s *Store) UpdateUser(ctx context.Context, id int64, name *string, lat, lon *float64, tz, locale *string, birthDate *string, sunSign string) (*model.User, error) {
 	cur, err := s.GetUser(ctx, id)
 	if err != nil {
 		return nil, err
@@ -167,11 +180,17 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, name *string, lat, lon
 	if locale != nil && *locale != "" {
 		cur.Locale = *locale
 	}
+	// при birthDate == nil сохраняем текущий знак, не затирая его NULL-ом
+	var newSign any = sunSignOrNULL(cur.SunSign)
+	if birthDate != nil {
+		cur.BirthDate = birthDate
+		newSign = sunSignOrNULL(sunSign)
+	}
 	row := s.pool.QueryRow(ctx,
-		`UPDATE users SET name = $2, latitude = $3, longitude = $4, timezone = $5, locale = $6, updated_at = now()
+		`UPDATE users SET name = $2, latitude = $3, longitude = $4, timezone = $5, locale = $6, birth_date = $7, sun_sign = $8, updated_at = now()
 		 WHERE id = $1
 		 RETURNING `+userCols,
-		id, cur.Name, cur.Latitude, cur.Longitude, cur.Timezone, cur.Locale)
+		id, cur.Name, cur.Latitude, cur.Longitude, cur.Timezone, cur.Locale, cur.BirthDate, newSign)
 	return scanUser(row)
 }
 
@@ -485,7 +504,8 @@ type UserStat struct {
 }
 
 const userStatCols = `u.id, u.name, u.latitude, u.longitude, u.timezone, u.locale,
-	u.api_token, u.notify_hour, u.webhook_url, u.created_at, u.updated_at,
+	u.api_token, u.notify_hour, u.webhook_url, u.birth_date::text, COALESCE(u.sun_sign, ''),
+	u.created_at, u.updated_at,
 	(SELECT count(*) FROM ratings r WHERE r.user_id = u.id),
 	(SELECT max(observed_at) FROM observations o WHERE o.user_id = u.id),
 	(SELECT max(rated_at) FROM ratings r WHERE r.user_id = u.id)`
@@ -493,7 +513,8 @@ const userStatCols = `u.id, u.name, u.latitude, u.longitude, u.timezone, u.local
 func scanUserStat(row pgx.Row) (*UserStat, error) {
 	var us UserStat
 	err := row.Scan(&us.ID, &us.Name, &us.Latitude, &us.Longitude, &us.Timezone, &us.Locale,
-		&us.ApiToken, &us.NotifyHour, &us.WebhookURL, &us.CreatedAt, &us.UpdatedAt,
+		&us.ApiToken, &us.NotifyHour, &us.WebhookURL, &us.BirthDate, &us.SunSign,
+		&us.CreatedAt, &us.UpdatedAt,
 		&us.RatingsCount, &us.LastObsAt, &us.LastRatingAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -516,7 +537,8 @@ func (s *Store) ListUserStats(ctx context.Context) ([]UserStat, error) {
 	for rows.Next() {
 		var us UserStat
 		if err := rows.Scan(&us.ID, &us.Name, &us.Latitude, &us.Longitude, &us.Timezone, &us.Locale,
-			&us.ApiToken, &us.NotifyHour, &us.WebhookURL, &us.CreatedAt, &us.UpdatedAt,
+			&us.ApiToken, &us.NotifyHour, &us.WebhookURL, &us.BirthDate, &us.SunSign,
+			&us.CreatedAt, &us.UpdatedAt,
 			&us.RatingsCount, &us.LastObsAt, &us.LastRatingAt); err != nil {
 			return nil, err
 		}

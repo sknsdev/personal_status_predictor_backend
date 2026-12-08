@@ -247,9 +247,9 @@ func (s *Server) adminUserSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_id":    id,
+		"user_id":     id,
 		"snapshotted": true,
-		"day_index":  conds.DayIndex,
+		"day_index":   conds.DayIndex,
 	})
 }
 

@@ -49,6 +49,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/users/{id}/backfill", s.backfill)
 	mux.HandleFunc("GET /api/v1/conditions", s.conditions)
 	mux.HandleFunc("GET /api/v1/day-index", s.dayIndex)
+	mux.HandleFunc("GET /api/v1/horoscope", s.horoscope)
 	// админ-API — только при непустом PSP_ADMIN_TOKEN
 	if s.cfg.AdminToken != "" {
 		mux.HandleFunc("GET /api/v1/admin/stats", s.adminStats)

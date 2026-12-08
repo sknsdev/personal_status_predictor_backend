@@ -15,6 +15,8 @@ type User struct {
 	ApiToken   string    `json:"api_token,omitempty"`
 	NotifyHour *int      `json:"notify_hour,omitempty"` // час местного времени утреннего дайджеста
 	WebhookURL *string   `json:"webhook_url,omitempty"` // куда отправлять дайджест
+	BirthDate  *string   `json:"birth_date,omitempty"`  // YYYY-MM-DD — для солнечного знака и гороскопов
+	SunSign    string    `json:"sun_sign,omitempty"`    // вычисляется из BirthDate, только для чтения
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
 }
@@ -167,7 +169,50 @@ type Conditions struct {
 	Fires        *Fires            `json:"fires,omitempty"`
 	Climate      *ClimateNormals   `json:"climate,omitempty"`   // сезонная норма месяца для этой точки
 	DayIndex     *DayIndex         `json:"day_index,omitempty"` // индекс качества дня, считается из блоков выше
+	Astro        *Astro            `json:"astro,omitempty"`     // детерминированная астрономия/астрология, локальный счёт
 	Errors       map[string]string `json:"errors,omitempty"`
+}
+
+// AstroBody — одно тело: геоцентрическая тропическая долгота, знак, ретроградность.
+type AstroBody struct {
+	Name      string  `json:"name"`
+	Longitude float64 `json:"longitude"` // 0..360
+	Sign      string  `json:"sign"`
+	Retro     bool    `json:"retro,omitempty"`
+}
+
+// AstroAspect — мажорный аспект между двумя телами (орбис ≤ 6°).
+type AstroAspect struct {
+	Type string  `json:"type"` // conjunction/sextile/square/trine/opposition
+	A    string  `json:"a"`
+	B    string  `json:"b"`
+	Orb  float64 `json:"orb"`
+}
+
+// Astro — астро-снапшот момента: локальный детерминированный счёт,
+// НЕ участвует в индексе качества дня; это данные для проверки гипотезы.
+type Astro struct {
+	Time             time.Time     `json:"time"`
+	SunLongitude     float64       `json:"sun_longitude"`
+	SunSign          string        `json:"sun_sign"`
+	MoonLongitude    float64       `json:"moon_longitude"`
+	MoonSign         string        `json:"moon_sign"`
+	MoonIllumination float64       `json:"moon_illumination"` // 0..1
+	MoonAgeDays      float64       `json:"moon_age_days"`     // 0..29.53
+	MoonPhase        string        `json:"moon_phase"`        // new/waxing_crescent/…/waning_crescent
+	Bodies           []AstroBody   `json:"bodies"`            // Mercury..Pluto
+	RetroCount       int           `json:"retro_count"`
+	Aspects          []AstroAspect `json:"aspects,omitempty"`
+	AspectCount      int           `json:"aspect_count"`
+	StressAspects    int           `json:"stress_aspects"` // square + opposition
+}
+
+// Horoscope — ежедневный текст гороскопа (freehoroscopeapi.com).
+type Horoscope struct {
+	Sign      string `json:"sign"`
+	Date      string `json:"date"`
+	Period    string `json:"period"` // daily/weekly/monthly
+	Horoscope string `json:"horoscope"`
 }
 
 // IndexFactor — вклад фактора в индекс качества дня (отрицательный штраф в пунктах).
@@ -223,4 +268,5 @@ type ForecastDay struct {
 	KpAssumed float64   `json:"kp_assumed"`
 	KpSource  string    `json:"kp_source,omitempty"` // "persisted" | "forecast" — откуда оценка Kp
 	DayIndex  *DayIndex `json:"day_index"`
+	Astro     *Astro    `json:"astro,omitempty"` // астро-снапшот полудня завтрашнего дня
 }

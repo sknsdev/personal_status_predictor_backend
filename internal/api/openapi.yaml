@@ -48,6 +48,7 @@ tags:
   - name: Profile
   - name: Notifications
   - name: Export
+  - name: Astrology
   - name: System
   - name: Admin
 
@@ -359,6 +360,50 @@ paths:
                     - { name: short_daylight, delta: -0.8 }
         "400":
           $ref: "#/components/responses/BadRequest"
+
+  /api/v1/horoscope:
+    get:
+      operationId: getHoroscope
+      summary: Ежедневный гороскоп по знаку
+      description: |
+        Текст внешнего источника (freehoroscopeapi.com) на сегодня.
+        Два способа задать знак: `?sign=leo` — публично, без токена;
+        `?user_id=N` — по солнечному знаку пользователя (из birth_date),
+        требует токен пользователя. Позиции планет не берутся из внешних
+        API — они в блоке astro каждого Conditions (локальный счёт).
+      tags: [Astrology]
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - {}
+      parameters:
+        - name: sign
+          in: query
+          schema: { type: string, enum: [aries, taurus, gemini, cancer, leo, virgo, libra, scorpio, sagittarius, capricorn, aquarius, pisces] }
+        - name: user_id
+          in: query
+          schema: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: Гороскоп на сегодня
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sign: { type: string }
+                  language: { type: string }
+                  horoscope: { $ref: "#/components/schemas/Horoscope" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "502":
+          description: Источник гороскопов недоступен (horoscope_failed)
 
   /api/v1/users/{id}/forecast:
     get:
@@ -866,7 +911,7 @@ components:
 
   responses:
     BadRequest:
-      description: "Некорректный запрос (коды: invalid_json, invalid_id, name_required, invalid_coords, locale_invalid, value_range, limit_range, rated_at_invalid, from_invalid, to_invalid, point_required, days_range, hour_range, webhook_invalid, profile_low_data, export_bad_format)"
+      description: "Некорректный запрос (коды: invalid_json, invalid_id, name_required, invalid_coords, locale_invalid, value_range, limit_range, rated_at_invalid, from_invalid, to_invalid, point_required, days_range, hour_range, webhook_invalid, profile_low_data, export_bad_format, birth_date_invalid, horoscope_no_birth_date, horoscope_bad_sign)"
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
@@ -919,6 +964,10 @@ components:
           type: string
           description: "en/ru (или полные теги: ru-RU → ru; неизвестное → en)"
           example: ru
+        birth_date:
+          type: string
+          description: "Опционально YYYY-MM-DD; по нему вычисляется sun_sign"
+          example: "1990-08-01"
 
     UserPatch:
       type: object
@@ -927,6 +976,9 @@ components:
         latitude: { type: number, minimum: -90, maximum: 90 }
         longitude: { type: number, minimum: -180, maximum: 180 }
         locale: { type: string, enum: [en, ru] }
+        birth_date:
+          type: [string, "null"]
+          description: "null/отсутствует — не трогать; пустая строка — очистить; YYYY-MM-DD — установить"
 
     User:
       type: object
@@ -947,6 +999,12 @@ components:
         webhook_url:
           type: [string, "null"]
           description: Куда отправлять дайджест, null = выключен
+        birth_date:
+          type: [string, "null"]
+          description: "YYYY-MM-DD; по нему вычисляется солнечный знак"
+        sun_sign:
+          type: string
+          description: "Солнечный знак (тропический): Aries..Pisces; пусто, если birth_date не задан"
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
 
@@ -1156,11 +1214,61 @@ components:
         seismic: { $ref: "#/components/schemas/Seismic" }
         fires: { $ref: "#/components/schemas/Fires" }
         climate: { $ref: "#/components/schemas/ClimateNormals" }
+        astro: { $ref: "#/components/schemas/Astro" }
         day_index: { $ref: "#/components/schemas/DayIndex" }
         errors:
           type: object
           description: Ошибки источников (имя блока → сообщение), null когда всё хорошо
           additionalProperties: { type: string }
+
+    Astro:
+      type: object
+      description: Локальный детерминированный расчёт (VSOP87B + Меёс), без внешних API
+      properties:
+        time: { type: string, format: date-time }
+        sun_longitude: { type: number, description: Эклиптическая долгота Солнца, градусы }
+        sun_sign: { type: string, enum: [Aries, Taurus, Gemini, Cancer, Leo, Virgo, Libra, Scorpio, Sagittarius, Capricorn, Aquarius, Pisces] }
+        moon_longitude: { type: number }
+        moon_sign: { type: string }
+        moon_illumination: { type: number, description: 0..1 (0 = новолуние, 1 = полнолуние) }
+        moon_age_days: { type: number, description: Возраст Луны в синодическом цикле }
+        moon_phase:
+          type: string
+          enum: [new, waxing_crescent, first_quarter, waxing_gibbous, full, waning_gibbous, last_quarter, waning_crescent]
+        bodies:
+          type: array
+          items: { $ref: "#/components/schemas/AstroBody" }
+        retro_count: { type: integer, description: Число ретроградных планет }
+        aspects:
+          type: array
+          items: { $ref: "#/components/schemas/AstroAspect" }
+        aspect_count: { type: integer }
+        stress_aspects: { type: integer, description: Квадраты и оппозиции (орбис 6°) }
+
+    AstroBody:
+      type: object
+      properties:
+        name: { type: string, enum: [Mercury, Venus, Mars, Jupiter, Saturn, Uranus, Neptune, Pluto] }
+        longitude: { type: number }
+        sign: { type: string }
+        retro: { type: boolean }
+
+    AstroAspect:
+      type: object
+      properties:
+        type: { type: string, enum: [conjunction, sextile, square, trine, opposition] }
+        a: { type: string, description: Тело 1 (Sun/Moon/планета) }
+        b: { type: string, description: Тело 2 }
+        orb: { type: number, description: Отклонение от точного аспекта, градусы }
+
+    Horoscope:
+      type: object
+      description: Текст внешнего источника (freehoroscopeapi.com) для знака на сегодня
+      properties:
+        sign: { type: string }
+        date: { type: string }
+        period: { type: string }
+        horoscope: { type: string }
 
     DayIndexResponse:
       type: object
@@ -1223,6 +1331,7 @@ components:
             kp_assumed: { type: number }
             kp_source: { type: string, enum: [persisted, forecast] }
             day_index: { $ref: "#/components/schemas/DayIndex" }
+            astro: { $ref: "#/components/schemas/Astro" }
 
     ForecastResponse:
       type: object

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"psp/internal/astro"
 	"psp/internal/model"
 	"psp/internal/source"
 	"psp/internal/wellbeing"
@@ -158,6 +159,7 @@ func (s *Server) backfillCore(ctx context.Context, u *model.User, days int) ([]s
 				Pollen:      pollenMap(a.Pollen),
 			}
 		}
+		conds.Astro = astro.Compute(localNoonUTC(dw.Date, loc))
 		conds.DayIndex = wellbeing.DayQualityIndex(conds)
 
 		payload, merr := json.Marshal(conds)

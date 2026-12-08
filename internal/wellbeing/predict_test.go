@@ -6,7 +6,7 @@ import (
 )
 
 func TestPredictNoSamples(t *testing.T) {
-	x := scaleFeatures(80, 20, 1013, 0, 10, 3, 12, 30, 10, 0, 1)
+	x := scaleFeatures(80, 20, 1013, 0, 10, 3, 12, 30, 10, 0, 1, 0.5, 1, 15, 4)
 	p, m := Predict(nil, x, 80)
 	if p.Method != "index_only" {
 		t.Fatalf("method = %s, want index_only", p.Method)
@@ -25,11 +25,11 @@ func TestPredictNoSamples(t *testing.T) {
 func TestPredictIndexShift(t *testing.T) {
 	// две оценки: средняя 57.5 при среднем индексе 65
 	samples := []TrainSample{
-		{X: scaleFeatures(70, 5, 1005, 0, 5, 1, 8, 40, 15, 0, 2), Y: 60},
-		{X: scaleFeatures(60, 0, 1010, 1, 8, 1, 8, 55, 20, 0, 3), Y: 55},
+		{X: scaleFeatures(70, 5, 1005, 0, 5, 1, 8, 40, 15, 0, 2, 0.3, 2, 17, 5), Y: 60},
+		{X: scaleFeatures(60, 0, 1010, 1, 8, 1, 8, 55, 20, 0, 3, 0.8, 1, 15, 4), Y: 55},
 	}
 	// завтра индекс 80 → сдвиг +15 от среднего → 72.5
-	x := scaleFeatures(80, 20, 1013, 0, 10, 3, 12, 25, 8, 0, 1)
+	x := scaleFeatures(80, 20, 1013, 0, 10, 3, 12, 25, 8, 0, 1, 0.5, 1, 15, 4)
 	p, m := Predict(samples, x, 80)
 	if p.Method != "index_shift" {
 		t.Fatalf("method = %s, want index_shift", p.Method)
@@ -54,11 +54,11 @@ func TestPredictRidgeLinear(t *testing.T) {
 		idx := 10.0 + float64((i*13)%40)*2 // 10..88, порядок перемешан
 		y := 20 + idx*0.7
 		samples = append(samples, TrainSample{
-			X: scaleFeatures(idx, 15, 1013, 0, 10, 3, 12, 25, 8, 0, 1),
+			X: scaleFeatures(idx, 15, 1013, 0, 10, 3, 12, 25, 8, 0, 1, 0.5, 1, 15, 4),
 			Y: y,
 		})
 	}
-	x := scaleFeatures(70, 15, 1013, 0, 10, 3, 12, 25, 8, 0, 1)
+	x := scaleFeatures(70, 15, 1013, 0, 10, 3, 12, 25, 8, 0, 1, 0.5, 1, 15, 4)
 	p, m := Predict(samples, x, 70)
 	if p.Method != "ridge_regression" {
 		t.Fatalf("method = %s, want ridge_regression", p.Method)
