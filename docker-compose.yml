@@ -16,5 +16,22 @@ services:
       timeout: 3s
       retries: 10
 
+  app:
+    build: .
+    container_name: psp-app
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PSP_HTTP_ADDR: ":8080"
+      PSP_DB_URL: postgres://psp:psp@db:5432/psp?sslmode=disable
+      # ключи источников передавать через окружение: PSP_FIRMS_KEY, PSP_OPENAQ_KEY
+      # (host-переменные пробрасываются в контейнер как есть)
+      PSP_FIRMS_KEY: ${PSP_FIRMS_KEY:-}
+      PSP_OPENAQ_KEY: ${PSP_OPENAQ_KEY:-}
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
 volumes:
   psp_pgdata:

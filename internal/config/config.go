@@ -29,6 +29,13 @@ type Config struct {
 	OpenAQRadiusM    int           // PSP_OPENAQ_RADIUS_M — радиус поиска станции
 	SnapshotPoll     time.Duration // PSP_SNAPSHOT_POLL — период фонового снапшотинга всех пользователей
 	SnapshotWorkers  int           // PSP_SNAPSHOT_WORKERS — параллельность фонового снапшотинга
+	RateRPS          float64       // PSP_RATE_RPS — средний лимит запросов на ключ/IP
+	RateBurst        int           // PSP_RATE_BURST — размер всплеска rate limiter'а
+	RetentionDays    int           // PSP_RETENTION_DAYS — хранение сырых снапшотов, 0 = не удалять
+	ClimateTTL       time.Duration // PSP_CLIMATE_TTL — кэш сезонных норм (климат не меняется быстро)
+	ClimateYears     int           // PSP_CLIMATE_YEARS — окно ретроспективы для нормы (лет)
+	DigestTick       time.Duration // PSP_DIGEST_TICK — период проверки вебхук-дайджестов
+	BackfillMaxDays  int           // PSP_BACKFILL_MAX_DAYS — потолок backfill-запроса (лимит past_days Open-Meteo = 92)
 }
 
 func str(key, def string) string {
@@ -82,6 +89,13 @@ func Load() Config {
 		OpenAQRadiusM:    int(f64("PSP_OPENAQ_RADIUS_M", 25000)),
 		SnapshotPoll:     dur("PSP_SNAPSHOT_POLL", 5*time.Minute),
 		SnapshotWorkers:  int(f64("PSP_SNAPSHOT_WORKERS", 8)),
+		RateRPS:          f64("PSP_RATE_RPS", 5),
+		RateBurst:        int(f64("PSP_RATE_BURST", 20)),
+		RetentionDays:    int(f64("PSP_RETENTION_DAYS", 0)),
+		ClimateTTL:       dur("PSP_CLIMATE_TTL", 24*time.Hour),
+		ClimateYears:     int(f64("PSP_CLIMATE_YEARS", 10)),
+		DigestTick:       dur("PSP_DIGEST_TICK", 1*time.Minute),
+		BackfillMaxDays:  int(f64("PSP_BACKFILL_MAX_DAYS", 92)),
 	}
 }
 

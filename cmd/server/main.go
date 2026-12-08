@@ -42,11 +42,40 @@ func main() {
 	snapCtx, snapCancel := context.WithCancel(context.Background())
 	apiServer := api.New(st, agg, cfg)
 	go apiServer.RunSnapshotter(snapCtx, cfg.SnapshotPoll)
+	// утренние дайджесты: тикер проверяет местное время каждого пользователя
+	go apiServer.RunDigest(snapCtx, cfg.DigestTick)
 	if cfg.FIRMSKey != "" {
 		log.Printf("fires source enabled (NASA FIRMS)")
 	}
 	if cfg.OpenAQKey != "" {
 		log.Printf("station AQ source enabled (OpenAQ)")
+	}
+
+	// retention: сырые снапшоты старше RetentionDays без оценки рядом — удаляются
+	if cfg.RetentionDays > 0 {
+		go func() {
+			prune := func() {
+				n, err := st.PruneObservations(snapCtx, cfg.RetentionDays)
+				if err != nil {
+					log.Printf("retention: %v", err)
+					return
+				}
+				if n > 0 {
+					log.Printf("retention: pruned %d stale observations", n)
+				}
+			}
+			prune()
+			t := time.NewTicker(24 * time.Hour)
+			defer t.Stop()
+			for {
+				select {
+				case <-snapCtx.Done():
+					return
+				case <-t.C:
+					prune()
+				}
+			}
+		}()
 	}
 
 	srv := &http.Server{

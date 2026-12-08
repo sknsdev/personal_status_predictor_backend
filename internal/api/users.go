@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"psp/internal/i18n"
@@ -49,16 +50,30 @@ func (s *Server) getUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "invalid_id")
 		return
 	}
-	u, err := s.store.GetUser(r.Context(), id)
+	u, ok := s.authUser(w, r, id)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, hideToken(u))
+}
+
+// resetToken — перевыпуск API-токена: старый мгновенно перестаёт работать.
+// Ответ — единственное место (кроме регистрации), где токен виден целиком.
+func (s *Server) resetToken(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			s.fail(w, r, http.StatusNotFound, "user_not_found")
-			return
-		}
+		s.fail(w, r, http.StatusBadRequest, "invalid_id")
+		return
+	}
+	if _, ok := s.authUser(w, r, id); !ok {
+		return
+	}
+	token, err := s.store.ResetToken(r.Context(), id)
+	if err != nil {
 		s.fail(w, r, http.StatusInternalServerError, "internal")
 		return
 	}
-	writeJSON(w, http.StatusOK, u)
+	writeJSON(w, http.StatusOK, map[string]string{"user_id": strconv.FormatInt(id, 10), "api_token": token})
 }
 
 // patchUser — частичное обновление: имя, координаты, локаль.
@@ -68,6 +83,9 @@ func (s *Server) patchUser(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
 		s.fail(w, r, http.StatusBadRequest, "invalid_id")
+		return
+	}
+	if _, ok := s.authUser(w, r, id); !ok {
 		return
 	}
 	var req struct {
@@ -107,7 +125,7 @@ func (s *Server) patchUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusInternalServerError, "internal")
 		return
 	}
-	writeJSON(w, http.StatusOK, u)
+	writeJSON(w, http.StatusOK, hideToken(u))
 }
 
 // history — сохранённые снимки условий (диапазон RFC3339, limit ≤ 1000).
@@ -117,13 +135,8 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "invalid_id")
 		return
 	}
-	u, err := s.store.GetUser(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			s.fail(w, r, http.StatusNotFound, "user_not_found")
-			return
-		}
-		s.fail(w, r, http.StatusInternalServerError, "internal")
+	u, ok := s.authUser(w, r, id)
+	if !ok {
 		return
 	}
 

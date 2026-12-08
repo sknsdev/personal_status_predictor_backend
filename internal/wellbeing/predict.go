@@ -124,7 +124,9 @@ type Prediction struct {
 // ModelInfo — как получено предсказание (для прозрачности ответа).
 type ModelInfo struct {
 	Samples    int                `json:"samples"`
-	R2         float64            `json:"r2,omitempty"` // in-sample, только для регрессии
+	R2         float64            `json:"r2,omitempty"`      // hold-out R², только для регрессии с валидацией
+	MAE        float64            `json:"mae,omitempty"`     // средняя ошибка на отложенных оценках
+	Holdout    int                `json:"holdout,omitempty"` // сколько оценок отложено на проверку
 	MeanRating float64            `json:"mean_rating,omitempty"`
 	Weights    map[string]float64 `json:"weights,omitempty"` // веса регрессии по признакам
 }
@@ -183,25 +185,49 @@ func Predict(samples []TrainSample, xTomorrow []float64, tomorrowIndex float64) 
 	w := fitRidge(samples, ridgeLambda)
 	pred := clampScore(dot(w, xTomorrow))
 
-	// in-sample R² — мера того, насколько модель вообще объясняет оценки
-	var ssRes, ssTot float64
-	for _, s := range samples {
-		e := s.Y - dot(w, s.X)
-		ssRes += e * e
-		d := s.Y - meanY
-		ssTot += d * d
-	}
-	r2 := 0.0
-	if ssTot > 0 {
-		r2 = 1 - ssRes/ssTot
-		if r2 < 0 {
-			r2 = 0
+	// честная валидация hold-out по времени: обучаемся на прошлом,
+	// проверяемся на самых свежих оценках (как в реальном предсказании).
+	// samples уже упорядочены по времени (TrainingSamples ORDER BY rated_at).
+	var mae, r2 float64
+	holdout := 0
+	if n >= 12 {
+		h := n / 4
+		if h > 5 {
+			h = 5
 		}
+		train, test := samples[:n-h], samples[n-h:]
+		wv := fitRidge(train, ridgeLambda)
+
+		var sumAbs, ssRes, ssTot float64
+		var testMean float64
+		for _, s := range test {
+			testMean += s.Y
+		}
+		testMean /= float64(len(test))
+		for _, s := range test {
+			e := dot(wv, s.X)
+			sumAbs += math.Abs(s.Y - e)
+			d := s.Y - e
+			ssRes += d * d
+			dm := s.Y - testMean
+			ssTot += dm * dm
+		}
+		mae = sumAbs / float64(len(test))
+		if ssTot > 0 {
+			r2 = 1 - ssRes/ssTot
+			if r2 < 0 {
+				r2 = 0
+			}
+		}
+		holdout = h
 	}
 
+	// уверенность растёт только вместе с доказанной точностью на отложенных оценках
 	conf, spread := "medium", 11.0
-	if n >= 14 && r2 >= 0.25 {
-		conf, spread = "high", 7.0
+	if holdout > 0 {
+		if n >= 14 && r2 >= 0.2 && mae <= 12 {
+			conf, spread = "high", 7.0
+		}
 	}
 
 	weights := make(map[string]float64, len(FeatureNames))
@@ -211,15 +237,81 @@ func Predict(samples []TrainSample, xTomorrow []float64, tomorrowIndex float64) 
 		}
 	}
 
-	return Prediction{
-		Value: pred, Confidence: conf, Method: "ridge_regression",
-		RangeLow: clampScore(pred - spread), RangeHigh: clampScore(pred + spread),
-	}, ModelInfo{
+	info := ModelInfo{
 		Samples:    n,
-		R2:         math.Round(r2*100) / 100,
 		MeanRating: math.Round(meanY*10) / 10,
 		Weights:    weights,
 	}
+	if holdout > 0 {
+		info.R2 = math.Round(r2*100) / 100
+		info.MAE = math.Round(mae*10) / 10
+		info.Holdout = holdout
+	}
+
+	return Prediction{
+		Value: pred, Confidence: conf, Method: "ridge_regression",
+		RangeLow: clampScore(pred - spread), RangeHigh: clampScore(pred + spread),
+	}, info
+}
+
+// ProfileFactor — один личный триггер из обученной модели.
+type ProfileFactor struct {
+	Feature string  `json:"feature"` // идентификатор признака, подпись в i18n.Features
+	Weight  float64 `json:"weight"`  // вес регрессии: + улучшает самочувствие, − ухудшает
+	Impact  float64 `json:"impact"`  // размах вклада в пунктах оценки (|weight| × разброс признака)
+}
+
+// Profile — личные триггеры пользователя: признаки его ridge-модели,
+// отсортированные по вкладу в оценку. Пусто при < 5 обучающих пар.
+func Profile(samples []TrainSample) []ProfileFactor {
+	n := len(samples)
+	if n < minRegressionSamples {
+		return nil
+	}
+	w := fitRidge(samples, ridgeLambda)
+
+	// разброс каждого признака по истории пользователя
+	d := len(samples[0].X)
+	mean := make([]float64, d)
+	std := make([]float64, d)
+	for _, s := range samples {
+		for i := 0; i < d; i++ {
+			mean[i] += s.X[i]
+		}
+	}
+	for i := range mean {
+		mean[i] /= float64(n)
+	}
+	for _, s := range samples {
+		for i := 0; i < d; i++ {
+			std[i] += (s.X[i] - mean[i]) * (s.X[i] - mean[i])
+		}
+	}
+	for i := range std {
+		std[i] = math.Sqrt(std[i] / float64(n))
+	}
+
+	out := make([]ProfileFactor, 0, d-1)
+	for i, name := range FeatureNames {
+		if i == 0 || i >= len(w) || std[i] <= 1e-9 {
+			continue // bias и неизменчивые признаки не интересны
+		}
+		out = append(out, ProfileFactor{
+			Feature: name,
+			Weight:  math.Round(w[i]*100) / 100,
+			Impact:  math.Round(math.Abs(w[i])*std[i]*100) / 100,
+		})
+	}
+	// по убыванию вклада
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j].Impact > out[j-1].Impact; j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	if len(out) > 8 {
+		out = out[:8]
+	}
+	return out
 }
 
 // ---- ridge-регрессия (аналитическое решение) ----

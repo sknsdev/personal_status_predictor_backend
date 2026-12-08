@@ -31,6 +31,12 @@ type coreVals struct {
 	xrayBall    int     // балл рентгена Солнца по ИПГ (1-5)
 	quakes      int     // землетрясения с M ≥ 4 рядом с точкой
 	fireRisk    float64 // агрегированный риск дыма от пожаров, 0..1
+
+	// сезонная норма точки (многолетние средние месяца). Есть — штрафуем
+	// отклонения от нормы; нет — прежние абсолютные пороги.
+	hasClimate     bool
+	normalTemp     float64 // °C
+	normalPressure float64 // гПа
 }
 
 // coreIndex — единый алгоритм скоринга: 100 минус штрафы, каждый с потолком.
@@ -45,14 +51,25 @@ func coreIndex(v coreVals) *model.DayIndex {
 			p = cap
 		}
 		score -= p
-		factors = append(factors, model.IndexFactor{Name: name, Delta: -math.Round(p*10) / 10})
+		// нано-штрафы (< 0.05 пункта) в списке факторов — только шум
+		if r := math.Round(p*10) / 10; r > 0 {
+			factors = append(factors, model.IndexFactor{Name: name, Delta: -r})
+		}
 	}
 
-	dev := math.Abs(v.pressureMSL - 1013)
-	pen("pressure_deviation", (dev-8)*0.5, 15)    // заметное отклонение от нормы
+	if v.hasClimate {
+		// холоднее/теплее сезонной нормы: организм заметил аномалию,
+		// а не просто «декабрь как обычно»
+		pen("cold", (v.normalTemp-v.tempMean-8)*0.8, 20)
+		pen("heat", (v.tempMean-v.normalTemp-8)*0.8, 20)
+		pen("pressure_deviation", (math.Abs(v.pressureMSL-v.normalPressure)-8)*0.5, 15)
+	} else {
+		dev := math.Abs(v.pressureMSL - 1013)
+		pen("pressure_deviation", (dev-8)*0.5, 15) // заметное отклонение от нормы
+		pen("cold", (-5-v.tempMean)*0.8, 20)       // сильный мороз
+		pen("heat", (v.tempMean-30)*0.8, 20)       // сильная жара
+	}
 	pen("pressure_trend", (v.trendAbs-1.5)*4, 12) // резкий перепад за часы (метеопатический триггер)
-	pen("cold", (-5-v.tempMean)*0.8, 20)          // сильный мороз
-	pen("heat", (v.tempMean-30)*0.8, 20)          // сильная жара
 	if v.humidity > 0 {
 		if v.humidity < 30 {
 			pen("dry_air", (30-v.humidity)*0.25, 5)
@@ -130,6 +147,11 @@ func DayQualityIndex(c *model.Conditions) *model.DayIndex {
 			}
 		}
 	}
+	if c.Climate != nil && c.Climate.NormalPressure > 0 {
+		v.hasClimate = true
+		v.normalTemp = c.Climate.NormalTempC
+		v.normalPressure = c.Climate.NormalPressure
+	}
 	v.fireRisk = fireRisk(c)
 	return coreIndex(v)
 }
@@ -193,11 +215,17 @@ func angDiffDeg(a, b float64) float64 {
 
 // ForecastDayIndex — индекс качества дня для завтрашнего прогноза.
 // Прогноз не знает влажность/облачность/рентген — их вклад 0.
-func ForecastDayIndex(f *model.ForecastDay) *model.DayIndex {
+// climate — сезонная норма точки (может быть nil → абсолютные пороги).
+func ForecastDayIndex(f *model.ForecastDay, climate *model.ClimateNormals) *model.DayIndex {
 	if f == nil {
 		return nil
 	}
 	v := coreVals{kp: f.KpAssumed}
+	if climate != nil && climate.NormalPressure > 0 {
+		v.hasClimate = true
+		v.normalTemp = climate.NormalTempC
+		v.normalPressure = climate.NormalPressure
+	}
 	if f.ForecastWeather != nil {
 		w := f.ForecastWeather
 		v.pressureMSL = (w.PressureMaxMSL + w.PressureMinMSL) / 2

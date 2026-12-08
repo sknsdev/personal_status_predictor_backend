@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"psp/internal/cache"
 	"psp/internal/model"
@@ -10,6 +11,7 @@ import (
 
 const ipgURL = "http://ipg.geospace.ru/services/current-space-weather.json"
 const swpcKpURL = "https://services.swpc.noaa.gov/json/planetary_k_index_1m.json"
+const swpcKpForecastURL = "https://services.swpc.noaa.gov/products/noaa-planetary-k-index-forecast.json"
 
 // FetchIPG — оперативная геомагнитная и солнечная сводка ФГБУ «ИПГ» Росгидромета.
 // Не зависит от координат: кэшируется глобально.
@@ -56,6 +58,47 @@ func (c *Client) FetchKp(ctx context.Context) (*model.KpIndex, error) {
 	}
 	last := r[len(r)-1]
 	return &model.KpIndex{Time: last.TimeTag, Kp: last.EstimatedKp}, nil
+}
+
+// FetchKpForecast — прогнозный планетарный Kp (NOAA SWPC, 3-дневная серия).
+// Возвращает средний predicted Kp за окно [from, to] (UTC); вне окна —
+// ближайший прогнозный балл. Источник для «завтрашнего» Kp вместо
+// персистентности текущего значения.
+func (c *Client) FetchKpForecast(ctx context.Context, from, to time.Time) (float64, error) {
+	var r []struct {
+		TimeTag   string  `json:"time_tag"`
+		Kp        float64 `json:"kp"`
+		Observed  string  `json:"observed"`
+		NoaaScale *string `json:"noaa_scale"`
+	}
+	if err := getJSON(ctx, c.http, swpcKpForecastURL, &r); err != nil {
+		return 0, err
+	}
+	var sum float64
+	var n int
+	for _, e := range r {
+		if e.Observed != "predicted" {
+			continue // наблюдённые значения нас не интересуют
+		}
+		t, err := time.Parse(time.RFC3339, e.TimeTag)
+		if err != nil {
+			continue
+		}
+		if !t.Before(from) && !t.After(to) {
+			sum += e.Kp
+			n++
+		}
+	}
+	if n > 0 {
+		return sum / float64(n), nil
+	}
+	// окно не покрыто (серIES кончился или ещё не начался) — последний прогноз
+	for i := len(r) - 1; i >= 0; i-- {
+		if r[i].Observed == "predicted" {
+			return r[i].Kp, nil
+		}
+	}
+	return 0, fmt.Errorf("swpc: no predicted kp")
 }
 
 // spaceWeatherSource — составной источник «космическая погода»:

@@ -2,11 +2,8 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"time"
-
-	"psp/internal/store"
 )
 
 // postRating — самооценка самочувствия 0-100 (одна на МЕСТНЫЙ день, upsert).
@@ -18,13 +15,8 @@ func (s *Server) postRating(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "invalid_id")
 		return
 	}
-	u, err := s.store.GetUser(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			s.fail(w, r, http.StatusNotFound, "user_not_found")
-			return
-		}
-		s.fail(w, r, http.StatusInternalServerError, "internal")
+	u, ok := s.authUser(w, r, id)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -64,13 +56,8 @@ func (s *Server) listRatings(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "invalid_id")
 		return
 	}
-	u, err := s.store.GetUser(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			s.fail(w, r, http.StatusNotFound, "user_not_found")
-			return
-		}
-		s.fail(w, r, http.StatusInternalServerError, "internal")
+	u, ok := s.authUser(w, r, id)
+	if !ok {
 		return
 	}
 	limit := 100

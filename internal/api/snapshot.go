@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"psp/internal/metrics"
 	"psp/internal/model"
 )
 
@@ -39,12 +40,15 @@ func (s *Server) RunSnapshotter(ctx context.Context, poll time.Duration) {
 // но и не обрабатывается строго по одному. Сетка кэша агрегатора
 // дедуплицирует соседние точки: толпа в одном городе = один fetch.
 func (s *Server) snapshotPass(ctx context.Context) {
+	start := time.Now()
 	users, err := s.store.ListUsers(ctx)
 	if err != nil {
 		log.Printf("snapshotter: list users: %v", err)
 		return
 	}
 	if len(users) == 0 {
+		metrics.SnapshotPass.Set(time.Since(start).Seconds())
+		metrics.SnapshotUsers.Set(0)
 		return
 	}
 
@@ -56,8 +60,12 @@ func (s *Server) snapshotPass(ctx context.Context) {
 		workers = 1
 	}
 
-	jobs := make(chan model.User)
-	var wg sync.WaitGroup
+	var (
+		jobs    = make(chan model.User)
+		wg      sync.WaitGroup
+		written int64
+		mu      sync.Mutex
+	)
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
@@ -66,7 +74,11 @@ func (s *Server) snapshotPass(ctx context.Context) {
 				if ctx.Err() != nil {
 					return
 				}
-				s.snapshotUser(ctx, u)
+				if s.snapshotUser(ctx, u) {
+					mu.Lock()
+					written++
+					mu.Unlock()
+				}
 			}
 		}()
 	}
@@ -81,28 +93,33 @@ func (s *Server) snapshotPass(ctx context.Context) {
 	}
 	close(jobs)
 	wg.Wait()
+
+	metrics.SnapshotPass.Set(time.Since(start).Seconds())
+	metrics.SnapshotUsers.Set(float64(written))
 }
 
 // snapshotUser — сбор и запись снапшота одного пользователя.
-func (s *Server) snapshotUser(ctx context.Context, u model.User) {
+// Возвращает true, если снапшот был записан (для метрик прохода).
+func (s *Server) snapshotUser(ctx context.Context, u model.User) bool {
 	last, err := s.store.LastObservationAt(ctx, u.ID)
 	if err != nil {
 		log.Printf("snapshotter: last obs user %d: %v", u.ID, err)
-		return
+		return false
 	}
 	if !last.IsZero() && time.Since(last) < s.cfg.SnapshotInterval {
-		return // свежий снапшот уже есть
+		return false // свежий снапшот уже есть
 	}
 	conds := s.agg.Conditions(ctx, u.Latitude, u.Longitude)
 	payload, err := json.Marshal(conds)
 	if err != nil {
-		return
+		return false
 	}
 	if err := s.store.InsertObservation(ctx, u.ID, u.Latitude, u.Longitude, payload); err != nil {
 		logSnapshotErr(u.ID, err)
-		return
+		return false
 	}
 	log.Printf("snapshotter: user %d (%s) snapshotted", u.ID, u.Name)
+	return true
 }
 
 func logSnapshotErr(userID int64, err error) {

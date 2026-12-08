@@ -2,12 +2,14 @@ package source
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"sync"
 	"time"
 
 	"psp/internal/cache"
 	"psp/internal/config"
+	"psp/internal/metrics"
 	"psp/internal/model"
 	"psp/internal/wellbeing"
 )
@@ -23,8 +25,10 @@ type Aggregator struct {
 
 	weather *pointSource[*model.Weather] // тот же экземпляр, что в sources — для TimezoneAt
 	kpCache *cache.TTL[*model.KpIndex]   // общий кэш: космическая погода + прогноз на завтра
+	climate *climateSource               // сезонные нормы (кэш по ячейке + месяц)
 
-	forecastCache *cache.TTL[*model.ForecastDay]
+	kpForecastCache *cache.TTL[float64] // прогнозный Kp SWPC по дате
+	forecastCache   *cache.TTL[*model.ForecastDay]
 
 	gridStep        float64
 	seismicRadiusKm float64
@@ -41,8 +45,10 @@ type Aggregator struct {
 func NewAggregator(cfg config.Config) *Aggregator {
 	a := &Aggregator{
 		client:          NewClient(cfg.HTTPTimeout),
-		kpCache:         cache.New[*model.KpIndex](cfg.GlobalTTL),
-		forecastCache:   cache.New[*model.ForecastDay](cfg.ForecastTTL),
+		kpCache:         cache.Named[*model.KpIndex]("kp", cfg.GlobalTTL),
+		kpForecastCache: cache.Named[float64]("kp_forecast", cfg.GlobalTTL),
+		forecastCache:   cache.Named[*model.ForecastDay]("forecast", cfg.ForecastTTL),
+		climate:         &climateSource{cache: cache.Named[*model.ClimateNormals]("climate", cfg.ClimateTTL), years: cfg.ClimateYears},
 		gridStep:        cfg.GridStep,
 		seismicRadiusKm: cfg.SeismicRadiusKm,
 		seismicLimit:    cfg.SeismicLimit,
@@ -74,7 +80,7 @@ func NewAggregator(cfg config.Config) *Aggregator {
 			func(m *model.Conditions, aq *model.AirQuality) { m.AirQuality = aq },
 		),
 		&spaceWeatherSource{
-			ipgCache: cache.New[*model.IPGStatus](cfg.GlobalTTL),
+			ipgCache: cache.Named[*model.IPGStatus]("ipg", cfg.GlobalTTL),
 			kpCache:  a.kpCache,
 		},
 		newGlobalSource("seismic", cfg.GlobalTTL,
@@ -88,6 +94,7 @@ func NewAggregator(cfg config.Config) *Aggregator {
 				}
 			},
 		),
+		a.climate,
 	}
 
 	// опциональные источники — включаются наличием API-ключа
@@ -171,9 +178,44 @@ func (a *Aggregator) TimezoneAt(ctx context.Context, lat, lon float64) string {
 	return w.Timezone
 }
 
+// climateKey — ключ кэша сезонных норм: ячейка сетки + месяц.
+func (a *Aggregator) climateKey(lat, lon float64, month time.Month) string {
+	return a.gridKey(lat, lon) + "|" + fmt.Sprintf("%02d", int(month))
+}
+
+// climateFor — сезонная норма для точки на месяц (nil = нет данных).
+func (a *Aggregator) climateFor(ctx context.Context, lat, lon float64, month time.Month) *model.ClimateNormals {
+	v, err := a.climate.cache.GetOrFetch(ctx, a.climateKey(lat, lon, month), func(ctx context.Context) (*model.ClimateNormals, error) {
+		val, ferr := a.client.FetchClimateNormals(ctx, lat, lon, a.climate.years, month)
+		metrics.ObserveSource("climate", ferr)
+		if ferr != nil {
+			return nil, nil
+		}
+		return val, nil
+	})
+	if err != nil {
+		return nil
+	}
+	return v
+}
+
+// kpForDay — прогнозный Kp SWPC на местный день (среднее predicted-окна).
+func (a *Aggregator) kpForDay(ctx context.Context, date string) (float64, error) {
+	return a.kpForecastCache.GetOrFetch(ctx, "kpfc:"+date, func(ctx context.Context) (float64, error) {
+		day, err := time.Parse("2006-01-02", date)
+		if err != nil {
+			return 0, err
+		}
+		from := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
+		kp, ferr := a.client.FetchKpForecast(ctx, from, from.Add(24*time.Hour))
+		metrics.ObserveSource("kp_forecast", ferr)
+		return kp, ferr
+	})
+}
+
 // Forecast — сводка условий на завтра для точки (кэш по ячейке сетки).
 // Погодный прогноз обязателен; отказ качества воздуха не ломает прогноз.
-// Kp на завтра — персистентность текущего значения (лучшей оценки нет).
+// Kp на завтра — прогноз SWPC (3-day forecast), fallback — персистентность.
 func (a *Aggregator) Forecast(ctx context.Context, lat, lon float64) (*model.ForecastDay, error) {
 	key := a.gridKey(lat, lon)
 	return a.forecastCache.GetOrFetch(ctx, key, func(ctx context.Context) (*model.ForecastDay, error) {
@@ -196,10 +238,33 @@ func (a *Aggregator) Forecast(ctx context.Context, lat, lon float64) (*model.For
 			// воздух недоступен — прогноз без него, вклад фактора 0
 			_ = errA
 		}
-		if kp, kerr := a.kpCache.GetOrFetch(ctx, "kp", a.client.FetchKp); kerr == nil && kp != nil {
-			f.KpAssumed = kp.Kp
+
+		// Kp завтра: прогноз SWPC, при отказе — текущее значение
+		if wf != nil {
+			if kp, kerr := a.kpForDay(ctx, wf.Date); kerr == nil {
+				f.KpAssumed = math.Round(kp*100) / 100
+				f.KpSource = "forecast"
+			}
 		}
-		f.DayIndex = wellbeing.ForecastDayIndex(f)
+		if f.KpSource == "" {
+			if kp, kerr := a.kpCache.GetOrFetch(ctx, "kp", func(ctx context.Context) (*model.KpIndex, error) {
+				k, ferr := a.client.FetchKp(ctx)
+				metrics.ObserveSource("kp", ferr)
+				return k, ferr
+			}); kerr == nil && kp != nil {
+				f.KpAssumed = kp.Kp
+			}
+			f.KpSource = "persisted"
+		}
+
+		// индекс завтра — с сезонной нормой точки, если она уже известна
+		var climate *model.ClimateNormals
+		if wf != nil {
+			if day, derr := time.Parse("2006-01-02", wf.Date); derr == nil {
+				climate = a.climateFor(ctx, lat, lon, day.Month())
+			}
+		}
+		f.DayIndex = wellbeing.ForecastDayIndex(f, climate)
 		return f, nil
 	})
 }
@@ -216,4 +281,14 @@ func (a *Aggregator) WarmGlobal(ctx context.Context) {
 		}(src)
 	}
 	wg.Wait()
+}
+
+// FetchPastDays — прошедшие дни погоды (backfill истории) — см. backfill.go.
+func (a *Aggregator) FetchPastDays(ctx context.Context, lat, lon float64, days int) ([]DayWeather, error) {
+	return a.client.FetchPastDays(ctx, lat, lon, days)
+}
+
+// FetchPastAQDays — прошедшие дни качества воздуха (backfill истории).
+func (a *Aggregator) FetchPastAQDays(ctx context.Context, lat, lon float64, days int) ([]DayAQ, error) {
+	return a.client.FetchPastAQDays(ctx, lat, lon, days)
 }

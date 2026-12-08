@@ -3,18 +3,17 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strconv"
 	"time"
 
 	"psp/internal/model"
-	"psp/internal/store"
 	"psp/internal/wellbeing"
 )
 
-// resolvePoint — общий разбор параметров: user_id (геолокация и локаль из БД)
-// либо пара lat/lon. Пишет ошибку в w и возвращает ok=false при проблеме.
+// resolvePoint — общий разбор параметров: user_id (геолокация и локаль из БД,
+// требует API-токен этого пользователя) либо пара lat/lon (публично,
+// только rate limit). Пишет ошибку в w и возвращает ok=false при проблеме.
 func (s *Server) resolvePoint(w http.ResponseWriter, r *http.Request) (u *model.User, lat, lon float64, ok bool) {
 	q := r.URL.Query()
 	if uid := q.Get("user_id"); uid != "" {
@@ -23,13 +22,8 @@ func (s *Server) resolvePoint(w http.ResponseWriter, r *http.Request) (u *model.
 			s.fail(w, r, http.StatusBadRequest, "invalid_id")
 			return nil, 0, 0, false
 		}
-		u, err := s.store.GetUser(r.Context(), userID)
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				s.fail(w, r, http.StatusNotFound, "user_not_found")
-				return nil, 0, 0, false
-			}
-			s.fail(w, r, http.StatusInternalServerError, "internal")
+		u, ok := s.authUser(w, r, userID)
+		if !ok {
 			return nil, 0, 0, false
 		}
 		return u, u.Latitude, u.Longitude, true
@@ -97,13 +91,8 @@ func (s *Server) forecast(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "invalid_id")
 		return
 	}
-	u, err := s.store.GetUser(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			s.fail(w, r, http.StatusNotFound, "user_not_found")
-			return
-		}
-		s.fail(w, r, http.StatusInternalServerError, "internal")
+	u, ok := s.authUser(w, r, id)
+	if !ok {
 		return
 	}
 
@@ -131,7 +120,7 @@ func (s *Server) forecast(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if f.DayIndex == nil {
-		f.DayIndex = wellbeing.ForecastDayIndex(f)
+		f.DayIndex = wellbeing.ForecastDayIndex(f, nil)
 	}
 
 	tomorrowIndex := f.DayIndex.Score

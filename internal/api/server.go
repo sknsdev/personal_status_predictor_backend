@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"time"
 
 	"psp/internal/config"
 	"psp/internal/i18n"
+	"psp/internal/metrics"
 	"psp/internal/source"
 	"psp/internal/store"
 )
@@ -25,20 +27,27 @@ func New(st *store.Store, agg *source.Aggregator, cfg config.Config) *Server {
 }
 
 // Routes собирает роутер (Go 1.22+ pattern mux) + middleware.
+// Порядок цепочки: panic-защита → лог+метрики → CORS → rate limit → роуты.
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
+	mux.Handle("GET /metrics", metrics.Handler())
 	mux.HandleFunc("GET /api/v1/i18n", s.i18nCatalog)
 	mux.HandleFunc("POST /api/v1/users", s.createUser)
 	mux.HandleFunc("GET /api/v1/users/{id}", s.getUser)
 	mux.HandleFunc("PATCH /api/v1/users/{id}", s.patchUser)
+	mux.HandleFunc("POST /api/v1/users/{id}/token/reset", s.resetToken)
 	mux.HandleFunc("GET /api/v1/users/{id}/history", s.history)
 	mux.HandleFunc("POST /api/v1/users/{id}/ratings", s.postRating)
 	mux.HandleFunc("GET /api/v1/users/{id}/ratings", s.listRatings)
 	mux.HandleFunc("GET /api/v1/users/{id}/forecast", s.forecast)
+	mux.HandleFunc("GET /api/v1/users/{id}/profile", s.profile)
+	mux.HandleFunc("GET /api/v1/users/{id}/export", s.export)
+	mux.HandleFunc("POST /api/v1/users/{id}/notify", s.setNotify)
+	mux.HandleFunc("POST /api/v1/users/{id}/backfill", s.backfill)
 	mux.HandleFunc("GET /api/v1/conditions", s.conditions)
 	mux.HandleFunc("GET /api/v1/day-index", s.dayIndex)
-	return recoverMW(logMW(mux))
+	return recoverMW(logMW(corsMW(s.rateMW(mux))))
 }
 
 // ---- middleware ----
@@ -53,12 +62,20 @@ func (w *statusWriter) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
+// routeLabel — путь для метрик: числовые сегменты схлопываются в {id},
+// чтобы /users/1 и /users/42 попадали в один счётчик.
+var routeNum = regexp.MustCompile(`/\d+`)
+
+func routeLabel(path string) string { return routeNum.ReplaceAllString(path, "/{id}") }
+
 func logMW(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
-		log.Printf("%s %s -> %d (%s)", r.Method, r.URL.RequestURI(), sw.status, time.Since(start).Round(time.Millisecond))
+		d := time.Since(start)
+		metrics.ObserveRequest(routeLabel(r.URL.Path), r.Method, sw.status, d)
+		log.Printf("%s %s -> %d (%s)", r.Method, r.URL.RequestURI(), sw.status, d.Round(time.Millisecond))
 	})
 }
 

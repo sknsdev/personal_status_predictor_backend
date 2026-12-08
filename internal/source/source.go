@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"psp/internal/cache"
+	"psp/internal/metrics"
 	"psp/internal/model"
 )
 
@@ -42,14 +43,16 @@ func newPointSource[V any](
 	fetch func(ctx context.Context, c *Client, lat, lon float64) (V, error),
 	apply func(m *model.Conditions, v V),
 ) *pointSource[V] {
-	return &pointSource[V]{n: name, cache: cache.New[V](ttl), fetch: fetch, apply: apply}
+	return &pointSource[V]{n: name, cache: cache.Named[V](name, ttl), fetch: fetch, apply: apply}
 }
 
 func (p *pointSource[V]) name() string { return p.n }
 
 func (p *pointSource[V]) run(ctx context.Context, a *Aggregator, lat, lon float64) (func(*model.Conditions), error) {
 	v, err := p.cache.GetOrFetch(ctx, a.gridKey(lat, lon), func(ctx context.Context) (V, error) {
-		return p.fetch(ctx, a.client, lat, lon)
+		val, ferr := p.fetch(ctx, a.client, lat, lon)
+		metrics.ObserveSource(p.n, ferr)
+		return val, ferr
 	})
 	if err != nil {
 		return nil, err
@@ -77,14 +80,16 @@ func newGlobalSource[V any](
 	fetch func(ctx context.Context, c *Client, lat, lon float64) (V, error),
 	apply func(m *model.Conditions, v V, lat, lon float64),
 ) *globalSource[V] {
-	return &globalSource[V]{n: name, cache: cache.New[V](ttl), fetch: fetch, apply: apply}
+	return &globalSource[V]{n: name, cache: cache.Named[V](name, ttl), fetch: fetch, apply: apply}
 }
 
 func (g *globalSource[V]) name() string { return g.n }
 
 func (g *globalSource[V]) run(ctx context.Context, a *Aggregator, lat, lon float64) (func(*model.Conditions), error) {
 	v, err := g.cache.GetOrFetch(ctx, g.n, func(ctx context.Context) (V, error) {
-		return g.fetch(ctx, a.client, lat, lon)
+		val, ferr := g.fetch(ctx, a.client, lat, lon)
+		metrics.ObserveSource(g.n, ferr)
+		return val, ferr
 	})
 	if err != nil {
 		return nil, err

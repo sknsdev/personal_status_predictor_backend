@@ -31,6 +31,7 @@ type Catalog struct {
 	Language   string            `json:"language"`
 	Messages   map[string]string `json:"messages"`   // коды ошибок API
 	Factors    map[string]string `json:"factors"`    // подписи факторов индекса дня
+	Features   map[string]string `json:"features"`   // подписи признаков личной модели (профиль триггеров)
 	Confidence map[string]string `json:"confidence"` // подписи уровней уверенности прогноза
 }
 
@@ -56,6 +57,15 @@ func Message(lang, code string) string {
 func FactorLabel(lang, id string) string {
 	c := Get(lang)
 	if m, ok := c.Factors[id]; ok {
+		return m
+	}
+	return id
+}
+
+// FeatureLabel — подпись признака личной модели по идентификатору.
+func FeatureLabel(lang, id string) string {
+	c := Get(lang)
+	if m, ok := c.Features[id]; ok {
 		return m
 	}
 	return id
@@ -156,20 +166,42 @@ var catalogs = map[string]Catalog{
 	"en": {
 		Language: "en",
 		Messages: map[string]string{
-			"invalid_json":     "invalid JSON body",
-			"invalid_id":       "invalid user id",
-			"name_required":    "name is required",
-			"invalid_coords":   "latitude must be in [-90,90], longitude in [-180,180]",
-			"user_not_found":   "user not found",
-			"value_range":      "value must be in [0,100]",
-			"limit_range":      "limit must be in [1,1000]",
-			"rated_at_invalid": "rated_at must be RFC3339",
-			"from_invalid":     "from must be RFC3339",
-			"to_invalid":       "to must be RFC3339",
-			"point_required":   "pass user_id or both lat and lon",
-			"forecast_failed":  "forecast sources are unavailable",
-			"internal":         "internal error",
-			"locale_invalid":   "unsupported locale",
+			"invalid_json":      "invalid JSON body",
+			"invalid_id":        "invalid user id",
+			"name_required":     "name is required",
+			"invalid_coords":    "latitude must be in [-90,90], longitude in [-180,180]",
+			"user_not_found":    "user not found",
+			"value_range":       "value must be in [0,100]",
+			"limit_range":       "limit must be in [1,1000]",
+			"rated_at_invalid":  "rated_at must be RFC3339",
+			"from_invalid":      "from must be RFC3339",
+			"to_invalid":        "to must be RFC3339",
+			"point_required":    "pass user_id or both lat and lon",
+			"forecast_failed":   "forecast sources are unavailable",
+			"internal":          "internal error",
+			"locale_invalid":    "unsupported locale",
+			"auth_required":     "API token required (Authorization: Bearer <token> or X-API-Key header)",
+			"forbidden":         "this token has no access to this user",
+			"rate_limited":      "too many requests, slow down",
+			"days_range":        "days must be in [1, backfill limit]",
+			"hour_range":        "hour must be in [0,23]",
+			"webhook_invalid":   "webhook_url must be a valid http(s) URL",
+			"profile_low_data":  "not enough ratings yet: rate at least 5 days for a personal profile",
+			"export_bad_format": "format must be json or csv",
+			"digest_prompt":     "How did you feel yesterday? Rate 0-100 via POST /ratings.",
+		},
+		Features: map[string]string{
+			"day_index":    "day quality index",
+			"temp_mean":    "temperature",
+			"pressure_dev": "barometric pressure",
+			"precip":       "precipitation",
+			"wind":         "wind",
+			"uv":           "UV index",
+			"daylight":     "daylight hours",
+			"eaqi":         "air quality (EAQI)",
+			"pm2_5":        "fine particulate matter (PM2.5)",
+			"pollen":       "pollen",
+			"kp":           "geomagnetic activity (Kp)",
 		},
 		Factors: map[string]string{
 			"pressure_deviation": "barometric pressure far from normal",
@@ -193,26 +225,49 @@ var catalogs = map[string]Catalog{
 		Confidence: map[string]string{
 			"very_low": "very low (not enough personal data)",
 			"low":      "low (a few personal ratings)",
+			"medium":   "medium (personal model is learning)",
 			"high":     "high (personal model trained)",
 		},
 	},
 	"ru": {
 		Language: "ru",
 		Messages: map[string]string{
-			"invalid_json":     "некорректное JSON-тело запроса",
-			"invalid_id":       "некорректный идентификатор пользователя",
-			"name_required":    "не указано имя",
-			"invalid_coords":   "ширина должна быть в [-90,90], долгота в [-180,180]",
-			"user_not_found":   "пользователь не найден",
-			"value_range":      "оценка должна быть в диапазоне [0,100]",
-			"limit_range":      "limit должен быть в [1,1000]",
-			"rated_at_invalid": "rated_at должен быть в формате RFC3339",
-			"from_invalid":     "from должен быть в формате RFC3339",
-			"to_invalid":       "to должен быть в формате RFC3339",
-			"point_required":   "передайте user_id или пару lat и lon",
-			"forecast_failed":  "источники прогноза недоступны",
-			"internal":         "внутренняя ошибка",
-			"locale_invalid":   "неподдерживаемая локаль",
+			"invalid_json":      "некорректное JSON-тело запроса",
+			"invalid_id":        "некорректный идентификатор пользователя",
+			"name_required":     "не указано имя",
+			"invalid_coords":    "ширина должна быть в [-90,90], долгота в [-180,180]",
+			"user_not_found":    "пользователь не найден",
+			"value_range":       "оценка должна быть в диапазоне [0,100]",
+			"limit_range":       "limit должен быть в [1,1000]",
+			"rated_at_invalid":  "rated_at должен быть в формате RFC3339",
+			"from_invalid":      "from должен быть в формате RFC3339",
+			"to_invalid":        "to должен быть в формате RFC3339",
+			"point_required":    "передайте user_id или пару lat и lon",
+			"forecast_failed":   "источники прогноза недоступны",
+			"internal":          "внутренняя ошибка",
+			"locale_invalid":    "неподдерживаемая локаль",
+			"auth_required":     "требуется API-токен (заголовок Authorization: Bearer <token> или X-API-Key)",
+			"forbidden":         "этот токен не имеет доступа к данному пользователю",
+			"rate_limited":      "слишком много запросов, притормозите",
+			"days_range":        "days должен быть в [1, лимит backfill]",
+			"hour_range":        "hour должен быть в [0,23]",
+			"webhook_invalid":   "webhook_url должен быть корректным http(s)-адресом",
+			"profile_low_data":  "ещё мало оценок: оцените минимум 5 дней для личного профиля",
+			"export_bad_format": "format должен быть json или csv",
+			"digest_prompt":     "Как вы себя чувствовали вчера? Оцените 0-100 через POST /ratings.",
+		},
+		Features: map[string]string{
+			"day_index":    "индекс качества дня",
+			"temp_mean":    "температура",
+			"pressure_dev": "атмосферное давление",
+			"precip":       "осадки",
+			"wind":         "ветер",
+			"uv":           "УФ-индекс",
+			"daylight":     "продолжительность светового дня",
+			"eaqi":         "качество воздуха (EAQI)",
+			"pm2_5":        "мелкодисперсные частицы (PM2.5)",
+			"pollen":       "пыльца",
+			"kp":           "геомагнитная активность (Kp)",
 		},
 		Factors: map[string]string{
 			"pressure_deviation": "атмосферное давление далеко от нормы",
@@ -236,6 +291,7 @@ var catalogs = map[string]Catalog{
 		Confidence: map[string]string{
 			"very_low": "очень низкая (мало личных данных)",
 			"low":      "низкая (несколько личных оценок)",
+			"medium":   "средняя (личная модель учится)",
 			"high":     "высокая (личная модель обучена)",
 		},
 	},

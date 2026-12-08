@@ -4,14 +4,19 @@ import "time"
 
 // User — пользователь с геолокацией.
 type User struct {
-	ID        int64     `json:"id"`
-	Name      string    `json:"name"`
-	Latitude  float64   `json:"latitude"`
-	Longitude float64   `json:"longitude"`
-	Timezone  string    `json:"timezone"` // IANA, напр. Europe/Moscow; резолвится по координатам
-	Locale    string    `json:"locale"`   // BCP-47 первичный подтег (en/ru…) — язык ответов API
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID        int64   `json:"id"`
+	Name      string  `json:"name"`
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+	Timezone  string  `json:"timezone"` // IANA, напр. Europe/Moscow; резолвится по координатам
+	Locale    string  `json:"locale"`   // BCP-47 первичный подтег (en/ru…) — язык ответов API
+	// ApiToken — персональный токен доступа (Bearer / X-API-Key).
+	// Отдаётся в JSON только при создании и сбросе, в остальных ответах скрыт.
+	ApiToken   string    `json:"api_token,omitempty"`
+	NotifyHour *int      `json:"notify_hour,omitempty"` // час местного времени утреннего дайджеста
+	WebhookURL *string   `json:"webhook_url,omitempty"` // куда отправлять дайджест
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 // Weather — текущая погода (Open-Meteo).
@@ -137,6 +142,17 @@ type Location struct {
 	Timezone  string  `json:"timezone,omitempty"`
 }
 
+// ClimateNormals — сезонная норма для точки и месяца: многолетние средние
+// температуры и давления (архив ERA5 через Open-Meteo). Индекс качества дня
+// штрафует отклонения от этой нормы, а не от абсолютных констант, —
+// «холодный день» в Сингапуре и Рейкьявике значит разное.
+type ClimateNormals struct {
+	Month          int     `json:"month"`
+	Years          int     `json:"years"` // охват ретроспективы
+	NormalTempC    float64 `json:"normal_temp_c"`
+	NormalPressure float64 `json:"normal_pressure_hpa"`
+}
+
 // Conditions — агрегированный снапшот всех природных условий.
 // Каждый блок независим: отказ источника не ломает ответ,
 // ошибка попадает в Errors, остальное отдаётся.
@@ -149,6 +165,7 @@ type Conditions struct {
 	SpaceWeather *SpaceWeather     `json:"space_weather,omitempty"`
 	Seismic      *Seismic          `json:"seismic,omitempty"`
 	Fires        *Fires            `json:"fires,omitempty"`
+	Climate      *ClimateNormals   `json:"climate,omitempty"`   // сезонная норма месяца для этой точки
 	DayIndex     *DayIndex         `json:"day_index,omitempty"` // индекс качества дня, считается из блоков выше
 	Errors       map[string]string `json:"errors,omitempty"`
 }
@@ -203,6 +220,7 @@ type AQForecast struct {
 type ForecastDay struct {
 	*ForecastWeather
 	*AQForecast
-	KpAssumed float64   `json:"kp_assumed"` // персистентность: завтрашний Kp ≈ текущий
+	KpAssumed float64   `json:"kp_assumed"`
+	KpSource  string    `json:"kp_source,omitempty"` // "persisted" | "forecast" — откуда оценка Kp
 	DayIndex  *DayIndex `json:"day_index"`
 }

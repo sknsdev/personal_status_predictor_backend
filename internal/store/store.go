@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"embed"
+	"encoding/hex"
 	"errors"
 	"time"
 
@@ -62,7 +64,8 @@ func (s *Store) Migrate(ctx context.Context) error {
 
 func scanUser(row pgx.Row) (*model.User, error) {
 	var u model.User
-	err := row.Scan(&u.ID, &u.Name, &u.Latitude, &u.Longitude, &u.Timezone, &u.Locale, &u.CreatedAt, &u.UpdatedAt)
+	err := row.Scan(&u.ID, &u.Name, &u.Latitude, &u.Longitude, &u.Timezone, &u.Locale,
+		&u.ApiToken, &u.NotifyHour, &u.WebhookURL, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -70,6 +73,20 @@ func scanUser(row pgx.Row) (*model.User, error) {
 		return nil, err
 	}
 	return &u, nil
+}
+
+// userCols — стабильный список колонок users для всех запросов.
+const userCols = `id, name, latitude, longitude, timezone, locale, api_token, notify_hour, webhook_url, created_at, updated_at`
+
+// newToken — случайный API-токен (32 hex-символа).
+func newToken() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// криптографический источник недоступен — падать нельзя,
+		// но и слабый токен выдавать нельзя
+		panic("crypto/rand unavailable: " + err.Error())
+	}
+	return hex.EncodeToString(b[:])
 }
 
 func (s *Store) CreateUser(ctx context.Context, name string, lat, lon float64, tz, locale string) (*model.User, error) {
@@ -80,25 +97,39 @@ func (s *Store) CreateUser(ctx context.Context, name string, lat, lon float64, t
 		locale = "en"
 	}
 	row := s.pool.QueryRow(ctx,
-		`INSERT INTO users (name, latitude, longitude, timezone, locale)
-		 VALUES ($1, $2, $3, $4, $5)
-		 RETURNING id, name, latitude, longitude, timezone, locale, created_at, updated_at`,
-		name, lat, lon, tz, locale)
+		`INSERT INTO users (name, latitude, longitude, timezone, locale, api_token)
+		 VALUES ($1, $2, $3, $4, $5, $6)
+		 RETURNING `+userCols,
+		name, lat, lon, tz, locale, newToken())
 	return scanUser(row)
 }
 
 func (s *Store) GetUser(ctx context.Context, id int64) (*model.User, error) {
 	row := s.pool.QueryRow(ctx,
-		`SELECT id, name, latitude, longitude, timezone, locale, created_at, updated_at
-		 FROM users WHERE id = $1`, id)
+		`SELECT `+userCols+` FROM users WHERE id = $1`, id)
 	return scanUser(row)
 }
 
-// ListUsers — все пользователи (для фонового снапшотинга).
+// GetUserByToken — аутентификация: пользователь по API-токену.
+func (s *Store) GetUserByToken(ctx context.Context, token string) (*model.User, error) {
+	row := s.pool.QueryRow(ctx,
+		`SELECT `+userCols+` FROM users WHERE api_token = $1`, token)
+	return scanUser(row)
+}
+
+// ResetToken — перевыпуск API-токена (старый мгновенно перестаёт работать).
+func (s *Store) ResetToken(ctx context.Context, id int64) (string, error) {
+	var token string
+	err := s.pool.QueryRow(ctx,
+		`UPDATE users SET api_token = $2, updated_at = now() WHERE id = $1 RETURNING api_token`,
+		id, newToken()).Scan(&token)
+	return token, err
+}
+
+// ListUsers — все пользователи (для фонового снапшотинга и дайджестов).
 func (s *Store) ListUsers(ctx context.Context) ([]model.User, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, name, latitude, longitude, timezone, locale, created_at, updated_at
-		 FROM users ORDER BY id`)
+		`SELECT `+userCols+` FROM users ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +137,8 @@ func (s *Store) ListUsers(ctx context.Context) ([]model.User, error) {
 	out := make([]model.User, 0, 8)
 	for rows.Next() {
 		var u model.User
-		if err := rows.Scan(&u.ID, &u.Name, &u.Latitude, &u.Longitude, &u.Timezone, &u.Locale, &u.CreatedAt, &u.UpdatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Name, &u.Latitude, &u.Longitude, &u.Timezone, &u.Locale,
+			&u.ApiToken, &u.NotifyHour, &u.WebhookURL, &u.CreatedAt, &u.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -138,15 +170,59 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, name *string, lat, lon
 	row := s.pool.QueryRow(ctx,
 		`UPDATE users SET name = $2, latitude = $3, longitude = $4, timezone = $5, locale = $6, updated_at = now()
 		 WHERE id = $1
-		 RETURNING id, name, latitude, longitude, timezone, locale, created_at, updated_at`,
+		 RETURNING `+userCols,
 		id, cur.Name, cur.Latitude, cur.Longitude, cur.Timezone, cur.Locale)
 	return scanUser(row)
+}
+
+// SetNotify — настройки утреннего дайджеста. nil = сбросить в NULL:
+// hour=nil выключает дайджест, webhook=nil очищает адрес.
+func (s *Store) SetNotify(ctx context.Context, id int64, hour *int, webhook *string) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE users SET notify_hour = $2, webhook_url = $3, updated_at = now()
+		 WHERE id = $1`, id, hour, webhook)
+	return err
+}
+
+// DigestState — когда последний раз пользователю уходил дайджест.
+func (s *Store) DigestState(ctx context.Context, id int64) (lastOn string, lastAt time.Time, err error) {
+	var on *string
+	var at *time.Time
+	err = s.pool.QueryRow(ctx,
+		`SELECT last_digest_on, last_digest_at FROM users WHERE id = $1`, id).Scan(&on, &at)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if on != nil {
+		lastOn = *on
+	}
+	if at != nil {
+		lastAt = *at
+	}
+	return lastOn, lastAt, nil
+}
+
+// MarkDigest — дайджест за местный день отправлен.
+func (s *Store) MarkDigest(ctx context.Context, id int64, localDay string) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE users SET last_digest_on = $2, last_digest_at = now() WHERE id = $1`, id, localDay)
+	return err
 }
 
 func (s *Store) InsertObservation(ctx context.Context, userID int64, lat, lon float64, payload []byte) error {
 	_, err := s.pool.Exec(ctx,
 		`INSERT INTO observations (user_id, latitude, longitude, payload) VALUES ($1, $2, $3, $4)`,
 		userID, lat, lon, payload)
+	return err
+}
+
+// InsertObservationAt — снапшот с явным observed_at: для backfill истории,
+// чтобы обучающие пары становились на свои дни, а не на момент вставки.
+func (s *Store) InsertObservationAt(ctx context.Context, userID int64, lat, lon float64, observedAt time.Time, payload []byte) error {
+	_, err := s.pool.Exec(ctx,
+		`INSERT INTO observations (user_id, latitude, longitude, payload, observed_at)
+		 VALUES ($1, $2, $3, $4, $5)`,
+		userID, lat, lon, payload, observedAt)
 	return err
 }
 
@@ -310,4 +386,66 @@ func (s *Store) TrainingSamples(ctx context.Context, userID int64) ([]TrainSampl
 		out = append(out, smp)
 	}
 	return out, rows.Err()
+}
+
+// ---- экспорт и забота о данных ----
+
+// ExportPair — строка экспорта: оценка + снапшот условий того дня.
+type ExportPair struct {
+	RatedOn string
+	Value   int
+	Note    string
+	RatedAt time.Time
+	Payload []byte
+}
+
+// ExportPairs — вся личная история пользователя (оценки + снимки условий)
+// для GDPR-экспорта: пары «оценка за день → условия этого дня».
+func (s *Store) ExportPairs(ctx context.Context, userID int64) ([]ExportPair, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT r.rated_on::text, r.value, r.note, r.rated_at, obs.payload
+		 FROM ratings r
+		 JOIN LATERAL (
+		     SELECT o.payload
+		     FROM observations o
+		     WHERE o.user_id = r.user_id
+		       AND o.observed_at BETWEEN r.rated_at - interval '24 hours'
+		                              AND r.rated_at + interval '24 hours'
+		     ORDER BY abs(extract(epoch FROM (o.observed_at - r.rated_at)))
+		     LIMIT 1
+		 ) obs ON true
+		 WHERE r.user_id = $1
+		 ORDER BY r.rated_on`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ExportPair, 0, 16)
+	for rows.Next() {
+		var p ExportPair
+		if err := rows.Scan(&p.RatedOn, &p.Value, &p.Note, &p.RatedAt, &p.Payload); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// PruneObservations — retention сырых снапшотов: старше days удаляются
+// СТРОГО те, вокруг которых нет оценки (они больше не нужны для обучения).
+// Возвращает число удалённых строк.
+func (s *Store) PruneObservations(ctx context.Context, days int) (int64, error) {
+	tag, err := s.pool.Exec(ctx,
+		`DELETE FROM observations o
+		 WHERE o.observed_at < now() - ($1 || ' days')::interval
+		   AND NOT EXISTS (
+		       SELECT 1 FROM ratings r
+		       WHERE r.user_id = o.user_id
+		         AND o.observed_at BETWEEN r.rated_at - interval '24 hours'
+		                                AND r.rated_at + interval '24 hours'
+		   )`, days)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
