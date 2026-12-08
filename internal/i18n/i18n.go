@@ -1,0 +1,242 @@
+// Package i18n — локализация ответов API.
+//
+// Подход рассчитан на международный масштаб:
+//   - языковые коды BCP-47 (первичный подтег: "ru-RU" → "ru");
+//   - все ошибки API — машины: {"error":{"code":"user_not_found","message":"…"}};
+//     code стабилен для программ, message локализуется;
+//   - факторы индекса качества дня в ответе — стабильные идентификаторы
+//     (pressure_deviation, smoke, …), их подписи отдаются каталогом
+//     GET /api/v1/i18n?lang=ru — клиент рендерит на любом языке;
+//   - новый язык = один файл каталога + одна строка в catalogs.
+package i18n
+
+import (
+	"strings"
+)
+
+// Default — язык ответа, если ничего не удалось согласовать.
+const Default = "en"
+
+// Supported — языки, для которых есть каталоги.
+func Supported() []string { return []string{"en", "ru"} }
+
+// IsSupported — точный код языка есть в каталогах.
+func IsSupported(lang string) bool {
+	_, ok := catalogs[normalize(lang)]
+	return ok
+}
+
+// Catalog — локализованные строки одного языка.
+type Catalog struct {
+	Language   string            `json:"language"`
+	Messages   map[string]string `json:"messages"`   // коды ошибок API
+	Factors    map[string]string `json:"factors"`    // подписи факторов индекса дня
+	Confidence map[string]string `json:"confidence"` // подписи уровней уверенности прогноза
+}
+
+// Get — каталог по коду языка; неизвестный язык → английский.
+func Get(lang string) Catalog {
+	c, ok := catalogs[normalize(lang)]
+	if !ok {
+		c = catalogs[Default]
+	}
+	return c
+}
+
+// Message — локализованное сообщение по коду; неизвестный код отдаётся как есть.
+func Message(lang, code string) string {
+	c := Get(lang)
+	if m, ok := c.Messages[code]; ok {
+		return m
+	}
+	return code
+}
+
+// FactorLabel — подпись фактора индекса по идентификатору.
+func FactorLabel(lang, id string) string {
+	c := Get(lang)
+	if m, ok := c.Factors[id]; ok {
+		return m
+	}
+	return id
+}
+
+// normalize — BCP-47 → первичный подтег: "ru-RU" → "ru", "EN-us" → "en".
+func normalize(tag string) string {
+	tag = strings.TrimSpace(strings.ToLower(tag))
+	if tag == "" {
+		return ""
+	}
+	if i := strings.IndexAny(tag, "-_"); i > 0 {
+		tag = tag[:i]
+	}
+	return tag
+}
+
+// Negotiate — выбор языка из заголовка Accept-Language
+// ("ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7,*;q=0.5").
+// Перебираем записи в порядке приоритета: первая, чей язык
+// поддерживается, выигрывает; "*" и пустой заголовок → Default.
+func Negotiate(acceptLanguage string) string {
+	if strings.TrimSpace(acceptLanguage) == "" {
+		return Default
+	}
+	best := ""
+	bestQ := -1.0
+	for _, part := range strings.Split(acceptLanguage, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		lang := part
+		q := 1.0
+		if i := strings.Index(part, ";"); i >= 0 {
+			lang = strings.TrimSpace(part[:i])
+			for _, p := range strings.Split(part[i+1:], ";") {
+				p = strings.TrimSpace(p)
+				if strings.HasPrefix(p, "q=") {
+					q = parseQ(p[2:])
+				}
+			}
+		}
+		if q <= 0 {
+			continue
+		}
+		if lang == "*" {
+			if best == "" && q > bestQ {
+				best, bestQ = Default, q
+			}
+			continue
+		}
+		n := normalize(lang)
+		if IsSupported(n) && q > bestQ {
+			best, bestQ = n, q
+		}
+	}
+	if best == "" {
+		return Default
+	}
+	return best
+}
+
+// parseQ — дробное число качества без strconv (0..1, мусор → 0).
+func parseQ(s string) float64 {
+	s = strings.TrimSpace(strings.ToLower(s))
+	if s == "" {
+		return 0
+	}
+	intPart := 0.0
+	i := 0
+	for ; i < len(s) && s[i] >= '0' && s[i] <= '9'; i++ {
+		intPart = intPart*10 + float64(s[i]-'0')
+	}
+	if i == 0 {
+		// короткая запись вида ".5" допустима; прочий мусор ("abc", "") → 0
+		if !(i < len(s) && s[i] == '.') {
+			return 0
+		}
+	}
+	frac := 0.0
+	scale := 0.1
+	if i < len(s) && s[i] == '.' {
+		for j := i + 1; j < len(s) && s[j] >= '0' && s[j] <= '9'; j++ {
+			frac += float64(s[j]-'0') * scale
+			scale /= 10
+		}
+	}
+	v := intPart + frac
+	if v > 1 {
+		v = 1
+	}
+	return v
+}
+
+// catalogs — все языковые каталоги. Новый язык: добавить запись сюда.
+var catalogs = map[string]Catalog{
+	"en": {
+		Language: "en",
+		Messages: map[string]string{
+			"invalid_json":     "invalid JSON body",
+			"invalid_id":       "invalid user id",
+			"name_required":    "name is required",
+			"invalid_coords":   "latitude must be in [-90,90], longitude in [-180,180]",
+			"user_not_found":   "user not found",
+			"value_range":      "value must be in [0,100]",
+			"limit_range":      "limit must be in [1,1000]",
+			"rated_at_invalid": "rated_at must be RFC3339",
+			"from_invalid":     "from must be RFC3339",
+			"to_invalid":       "to must be RFC3339",
+			"point_required":   "pass user_id or both lat and lon",
+			"forecast_failed":  "forecast sources are unavailable",
+			"internal":         "internal error",
+			"locale_invalid":   "unsupported locale",
+		},
+		Factors: map[string]string{
+			"pressure_deviation": "barometric pressure far from normal",
+			"pressure_trend":     "sharp pressure change over recent hours",
+			"cold":               "severe cold",
+			"heat":               "severe heat",
+			"dry_air":            "dry air",
+			"humid_air":          "humid air",
+			"wind":               "strong wind",
+			"uv":                 "high UV index",
+			"short_daylight":     "short daylight hours",
+			"precipitation":      "precipitation",
+			"air_quality":        "poor air quality",
+			"pm2_5":              "fine particulate matter (PM2.5)",
+			"pollen":             "high pollen concentration",
+			"geomagnetic_kp":     "geomagnetic storm (Kp index)",
+			"solar_xray":         "strong solar X-ray flare",
+			"seismic":            "significant earthquakes nearby",
+			"smoke":              "smoke from nearby fires",
+		},
+		Confidence: map[string]string{
+			"very_low": "very low (not enough personal data)",
+			"low":      "low (a few personal ratings)",
+			"high":     "high (personal model trained)",
+		},
+	},
+	"ru": {
+		Language: "ru",
+		Messages: map[string]string{
+			"invalid_json":     "некорректное JSON-тело запроса",
+			"invalid_id":       "некорректный идентификатор пользователя",
+			"name_required":    "не указано имя",
+			"invalid_coords":   "ширина должна быть в [-90,90], долгота в [-180,180]",
+			"user_not_found":   "пользователь не найден",
+			"value_range":      "оценка должна быть в диапазоне [0,100]",
+			"limit_range":      "limit должен быть в [1,1000]",
+			"rated_at_invalid": "rated_at должен быть в формате RFC3339",
+			"from_invalid":     "from должен быть в формате RFC3339",
+			"to_invalid":       "to должен быть в формате RFC3339",
+			"point_required":   "передайте user_id или пару lat и lon",
+			"forecast_failed":  "источники прогноза недоступны",
+			"internal":         "внутренняя ошибка",
+			"locale_invalid":   "неподдерживаемая локаль",
+		},
+		Factors: map[string]string{
+			"pressure_deviation": "атмосферное давление далеко от нормы",
+			"pressure_trend":     "резкий перепад давления за последние часы",
+			"cold":               "сильный мороз",
+			"heat":               "сильная жара",
+			"dry_air":            "сухой воздух",
+			"humid_air":          "влажный воздух",
+			"wind":               "сильный ветер",
+			"uv":                 "высокий УФ-индекс",
+			"short_daylight":     "короткий световой день",
+			"precipitation":      "осадки",
+			"air_quality":        "плохое качество воздуха",
+			"pm2_5":              "мелкодисперсные частицы (PM2.5)",
+			"pollen":             "высокая концентрация пыльцы",
+			"geomagnetic_kp":     "геомагнитная буря (индекс Kp)",
+			"solar_xray":         "мощная рентгеновская вспышка на Солнце",
+			"seismic":            "значительные землетрясения рядом",
+			"smoke":              "дым от ближайших пожаров",
+		},
+		Confidence: map[string]string{
+			"very_low": "очень низкая (мало личных данных)",
+			"low":      "низкая (несколько личных оценок)",
+			"high":     "высокая (личная модель обучена)",
+		},
+	},
+}

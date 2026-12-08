@@ -1,0 +1,102 @@
+package api
+
+import (
+	"encoding/json"
+	"log"
+	"net/http"
+	"strconv"
+	"time"
+
+	"psp/internal/config"
+	"psp/internal/i18n"
+	"psp/internal/source"
+	"psp/internal/store"
+)
+
+// Server — HTTP-слой: роутинг, локализация ответов, снапшотинг.
+type Server struct {
+	store *store.Store
+	agg   *source.Aggregator
+	cfg   config.Config
+}
+
+func New(st *store.Store, agg *source.Aggregator, cfg config.Config) *Server {
+	return &Server{store: st, agg: agg, cfg: cfg}
+}
+
+// Routes собирает роутер (Go 1.22+ pattern mux) + middleware.
+func (s *Server) Routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.health)
+	mux.HandleFunc("GET /api/v1/i18n", s.i18nCatalog)
+	mux.HandleFunc("POST /api/v1/users", s.createUser)
+	mux.HandleFunc("GET /api/v1/users/{id}", s.getUser)
+	mux.HandleFunc("PATCH /api/v1/users/{id}", s.patchUser)
+	mux.HandleFunc("GET /api/v1/users/{id}/history", s.history)
+	mux.HandleFunc("POST /api/v1/users/{id}/ratings", s.postRating)
+	mux.HandleFunc("GET /api/v1/users/{id}/ratings", s.listRatings)
+	mux.HandleFunc("GET /api/v1/users/{id}/forecast", s.forecast)
+	mux.HandleFunc("GET /api/v1/conditions", s.conditions)
+	mux.HandleFunc("GET /api/v1/day-index", s.dayIndex)
+	return recoverMW(logMW(mux))
+}
+
+// ---- middleware ----
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func logMW(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r)
+		log.Printf("%s %s -> %d (%s)", r.Method, r.URL.RequestURI(), sw.status, time.Since(start).Round(time.Millisecond))
+	})
+}
+
+func recoverMW(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("panic: %v", rec)
+				writeJSON(w, http.StatusInternalServerError, errBody(i18n.Negotiate(r.Header.Get("Accept-Language")), "internal"))
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ---- helpers ----
+
+// health — liveness-проба: БД доступна. К внешним источникам не обращается.
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.Ping(r.Context()); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "degraded", "db": "unreachable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func pathID(r *http.Request) (int64, error) {
+	return strconv.ParseInt(r.PathValue("id"), 10, 64)
+}
+
+func parseInt(s string) (int, error) { return strconv.Atoi(s) }
+
+func validCoords(lat, lon float64) bool {
+	return lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
+}

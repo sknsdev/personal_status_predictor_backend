@@ -1,0 +1,99 @@
+package source
+
+import (
+	"context"
+	"time"
+
+	"psp/internal/cache"
+	"psp/internal/model"
+)
+
+// runtimeSource — внутренний контракт одного источника условий.
+//
+// run собирает значение для точки (через кэш источника) и возвращает
+// функцию применения к model.Conditions; ошибка попадает в Errors
+// под именем источника. warm прогревает глобальный кэш при старте
+// сервера; для источников с сеточным кэшем — no-op (они прогреваются
+// обычными запросами).
+//
+// Добавление нового источника = функция fetch + функция apply +
+// одна строка в списке NewAggregator. Ни Conditions, ни кэши,
+// ни обработчики трогать не нужно.
+type runtimeSource interface {
+	name() string
+	run(ctx context.Context, a *Aggregator, lat, lon float64) (func(m *model.Conditions), error)
+	warm(ctx context.Context, a *Aggregator)
+}
+
+// pointSource[V] — источник локальных условий с кэшем по ячейке сетки
+// (погода, воздух, пожары, станционный AQ): соседние точки внутри ячейки
+// получают один и тот же ответ.
+type pointSource[V any] struct {
+	n     string
+	cache *cache.TTL[V]
+	fetch func(ctx context.Context, c *Client, lat, lon float64) (V, error)
+	apply func(m *model.Conditions, v V)
+}
+
+// newPointSource — обёртка fetch+apply в источник с сеточным кэшем.
+func newPointSource[V any](
+	name string,
+	ttl time.Duration,
+	fetch func(ctx context.Context, c *Client, lat, lon float64) (V, error),
+	apply func(m *model.Conditions, v V),
+) *pointSource[V] {
+	return &pointSource[V]{n: name, cache: cache.New[V](ttl), fetch: fetch, apply: apply}
+}
+
+func (p *pointSource[V]) name() string { return p.n }
+
+func (p *pointSource[V]) run(ctx context.Context, a *Aggregator, lat, lon float64) (func(*model.Conditions), error) {
+	v, err := p.cache.GetOrFetch(ctx, a.gridKey(lat, lon), func(ctx context.Context) (V, error) {
+		return p.fetch(ctx, a.client, lat, lon)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return func(m *model.Conditions) { p.apply(m, v) }, nil
+}
+
+func (p *pointSource[V]) warm(context.Context, *Aggregator) {}
+
+// globalSource[V] — источник глобальных условий (один ответ на весь мир:
+// геомагнитика, сейсмичность). Значение кэшируется по имени источника,
+// а применение получает lat/lon — например, для фильтрации землетрясений
+// вокруг конкретной точки.
+type globalSource[V any] struct {
+	n     string
+	cache *cache.TTL[V]
+	fetch func(ctx context.Context, c *Client, lat, lon float64) (V, error)
+	apply func(m *model.Conditions, v V, lat, lon float64)
+}
+
+// newGlobalSource — обёртка fetch+apply в источник с глобальным кэшем.
+func newGlobalSource[V any](
+	name string,
+	ttl time.Duration,
+	fetch func(ctx context.Context, c *Client, lat, lon float64) (V, error),
+	apply func(m *model.Conditions, v V, lat, lon float64),
+) *globalSource[V] {
+	return &globalSource[V]{n: name, cache: cache.New[V](ttl), fetch: fetch, apply: apply}
+}
+
+func (g *globalSource[V]) name() string { return g.n }
+
+func (g *globalSource[V]) run(ctx context.Context, a *Aggregator, lat, lon float64) (func(*model.Conditions), error) {
+	v, err := g.cache.GetOrFetch(ctx, g.n, func(ctx context.Context) (V, error) {
+		return g.fetch(ctx, a.client, lat, lon)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return func(m *model.Conditions) { g.apply(m, v, lat, lon) }, nil
+}
+
+func (g *globalSource[V]) warm(ctx context.Context, a *Aggregator) {
+	_, _ = g.cache.GetOrFetch(ctx, g.n, func(ctx context.Context) (V, error) {
+		return g.fetch(ctx, a.client, 0, 0)
+	})
+}

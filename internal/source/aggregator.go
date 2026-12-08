@@ -12,20 +12,19 @@ import (
 	"psp/internal/wellbeing"
 )
 
-// Aggregator — конкурентный сбор природных условий для точки.
-// Местные данные (погода, воздух) кэшируются по ячейке сетки,
-// глобальные (геомагнитика, сейсмика) — одним значением на всех.
+// Aggregator — тонкий fan-out по реестру источников (a.sources).
+// Сам не знает ни одного API: каждый источник инкапсулирует свой URL,
+// TTL и применение результата (см. pointSource / globalSource /
+// spaceWeatherSource). Отказ одного источника не рушит ответ —
+// ошибка уходит в Conditions.Errors под именем источника.
 type Aggregator struct {
-	client *Client
+	client  *Client
+	sources []runtimeSource
 
-	weatherCache  *cache.TTL[*model.Weather]
-	aqCache       *cache.TTL[*model.AirQuality]
+	weather *pointSource[*model.Weather] // тот же экземпляр, что в sources — для TimezoneAt
+	kpCache *cache.TTL[*model.KpIndex]   // общий кэш: космическая погода + прогноз на завтра
+
 	forecastCache *cache.TTL[*model.ForecastDay]
-	fireCache     *cache.TTL[*model.Fires]
-	stationCache  *cache.TTL[*model.StationAQ]
-	ipgCache      *cache.TTL[*model.IPGStatus]
-	kpCache       *cache.TTL[*model.KpIndex]
-	quakeCache    *cache.TTL[[]Quake]
 
 	gridStep        float64
 	seismicRadiusKm float64
@@ -35,17 +34,15 @@ type Aggregator struct {
 	openaqRadiusM   int
 }
 
+// NewAggregator — реестр источников. Новый источник = одна строка здесь:
+// newPointSource (местный, кэш по ячейке сетки) или newGlobalSource
+// (один ответ на весь мир). Опциональные источники регистрируются
+// только при наличии ключа.
 func NewAggregator(cfg config.Config) *Aggregator {
 	a := &Aggregator{
 		client:          NewClient(cfg.HTTPTimeout),
-		weatherCache:    cache.New[*model.Weather](cfg.WeatherTTL),
-		aqCache:         cache.New[*model.AirQuality](cfg.AQTTL),
-		forecastCache:   cache.New[*model.ForecastDay](cfg.ForecastTTL),
-		fireCache:       cache.New[*model.Fires](cfg.FireTTL),
-		stationCache:    cache.New[*model.StationAQ](cfg.AQTTL),
-		ipgCache:        cache.New[*model.IPGStatus](cfg.GlobalTTL),
 		kpCache:         cache.New[*model.KpIndex](cfg.GlobalTTL),
-		quakeCache:      cache.New[[]Quake](cfg.GlobalTTL),
+		forecastCache:   cache.New[*model.ForecastDay](cfg.ForecastTTL),
 		gridStep:        cfg.GridStep,
 		seismicRadiusKm: cfg.SeismicRadiusKm,
 		seismicLimit:    cfg.SeismicLimit,
@@ -55,6 +52,61 @@ func NewAggregator(cfg config.Config) *Aggregator {
 	}
 	a.client.firmsKey = cfg.FIRMSKey
 	a.client.openaqKey = cfg.OpenAQKey
+
+	a.weather = newPointSource("weather", cfg.WeatherTTL,
+		func(ctx context.Context, c *Client, lat, lon float64) (*model.Weather, error) {
+			return c.FetchWeather(ctx, lat, lon)
+		},
+		func(m *model.Conditions, w *model.Weather) {
+			m.Weather = w
+			if w != nil {
+				m.Location.Timezone = w.Timezone // IANA-зона точки, из ответа Open-Meteo
+			}
+		},
+	)
+
+	a.sources = []runtimeSource{
+		a.weather,
+		newPointSource("air_quality", cfg.AQTTL,
+			func(ctx context.Context, c *Client, lat, lon float64) (*model.AirQuality, error) {
+				return c.FetchAirQuality(ctx, lat, lon)
+			},
+			func(m *model.Conditions, aq *model.AirQuality) { m.AirQuality = aq },
+		),
+		&spaceWeatherSource{
+			ipgCache: cache.New[*model.IPGStatus](cfg.GlobalTTL),
+			kpCache:  a.kpCache,
+		},
+		newGlobalSource("seismic", cfg.GlobalTTL,
+			func(ctx context.Context, c *Client, _, _ float64) ([]Quake, error) {
+				return c.FetchQuakes(ctx)
+			},
+			func(m *model.Conditions, quakes []Quake, lat, lon float64) {
+				m.Seismic = &model.Seismic{
+					FetchedAt: time.Now().UTC(),
+					Events:    filterQuakes(quakes, lat, lon, a.seismicRadiusKm, a.seismicLimit),
+				}
+			},
+		),
+	}
+
+	// опциональные источники — включаются наличием API-ключа
+	if cfg.FIRMSKey != "" {
+		a.sources = append(a.sources, newPointSource("fires", cfg.FireTTL,
+			func(ctx context.Context, c *Client, lat, lon float64) (*model.Fires, error) {
+				return c.FetchFires(ctx, lat, lon, a.fireRadiusKm, a.fireLimit)
+			},
+			func(m *model.Conditions, f *model.Fires) { m.Fires = f },
+		))
+	}
+	if cfg.OpenAQKey != "" {
+		a.sources = append(a.sources, newPointSource("station_aq", cfg.AQTTL,
+			func(ctx context.Context, c *Client, lat, lon float64) (*model.StationAQ, error) {
+				return c.FetchStationAQ(ctx, lat, lon, a.openaqRadiusM)
+			},
+			func(m *model.Conditions, st *model.StationAQ) { m.StationAQ = st }, // nil = свежих станций нет — не ошибка
+		))
+	}
 	return a
 }
 
@@ -65,118 +117,58 @@ func (a *Aggregator) gridKey(lat, lon float64) string {
 	return fnum(lat) + "," + fnum(lon)
 }
 
-// Conditions — параллельный fan-out ко всем источникам.
+// Conditions — параллельный fan-out по всем источникам реестра.
 // Каждый источник независим: его отказ записывается в Errors,
-// остальные данные возвращаются. Контекст отменяет всё разом.
+// остальное отдаётся. Контекст отменяет всё разом.
 func (a *Aggregator) Conditions(ctx context.Context, lat, lon float64) *model.Conditions {
 	conds := &model.Conditions{
 		Location:  &model.Location{Latitude: lat, Longitude: lon},
 		FetchedAt: time.Now().UTC(),
-		Errors:    map[string]string{},
 	}
-	var mu sync.Mutex // защищает conds.Errors
-	var wg sync.WaitGroup
-
-	fail := func(name string, err error) {
-		mu.Lock()
-		conds.Errors[name] = err.Error()
-		mu.Unlock()
-	}
-
-	key := a.gridKey(lat, lon)
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		w, err := a.weatherCache.GetOrFetch(ctx, key, func(ctx context.Context) (*model.Weather, error) {
-			return a.client.FetchWeather(ctx, lat, lon)
-		})
-		if err != nil {
-			fail("weather", err)
-			return
-		}
-		conds.Weather = w
-		conds.Location.Timezone = w.Timezone
-	}()
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		aq, err := a.aqCache.GetOrFetch(ctx, key, func(ctx context.Context) (*model.AirQuality, error) {
-			return a.client.FetchAirQuality(ctx, lat, lon)
-		})
-		if err != nil {
-			fail("air_quality", err)
-			return
-		}
-		conds.AirQuality = aq
-	}()
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		ipg, err1 := a.ipgCache.GetOrFetch(ctx, "ipg", a.client.FetchIPG)
-		kp, err2 := a.kpCache.GetOrFetch(ctx, "kp", a.client.FetchKp)
-		if err1 != nil && err2 != nil {
-			fail("space_weather", err2)
-			return
-		}
-		sw := &model.SpaceWeather{IPG: ipg, KpLatest: kp}
-		conds.SpaceWeather = sw
-	}()
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		quakes, err := a.quakeCache.GetOrFetch(ctx, "usgs_day", a.client.FetchQuakes)
-		if err != nil {
-			fail("seismic", err)
-			return
-		}
-		conds.Seismic = &model.Seismic{
-			FetchedAt: time.Now().UTC(),
-			Events:    filterQuakes(quakes, lat, lon, a.seismicRadiusKm, a.seismicLimit),
-		}
-	}()
-
-	// пожары (NASA FIRMS) — источник включён только при заданном ключе
-	if a.client.firmsKey != "" {
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		applies []func(*model.Conditions)
+		errs    map[string]string
+	)
+	for _, src := range a.sources {
 		wg.Add(1)
-		go func() {
+		go func(src runtimeSource) {
 			defer wg.Done()
-			fires, err := a.fireCache.GetOrFetch(ctx, key, func(ctx context.Context) (*model.Fires, error) {
-				return a.client.FetchFires(ctx, lat, lon, a.fireRadiusKm, a.fireLimit)
-			})
+			apply, err := src.run(ctx, a, lat, lon)
+			mu.Lock()
+			defer mu.Unlock()
 			if err != nil {
-				fail("fires", err)
+				if errs == nil {
+					errs = make(map[string]string, 1)
+				}
+				errs[src.name()] = err.Error()
 				return
 			}
-			conds.Fires = fires // fires == nil только при выключенном ключе, но мы уже проверили
-		}()
+			applies = append(applies, apply)
+		}(src)
 	}
-
-	// станционный AQ (OpenAQ) — включён только при заданном ключе
-	if a.client.openaqKey != "" {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			st, err := a.stationCache.GetOrFetch(ctx, key, func(ctx context.Context) (*model.StationAQ, error) {
-				return a.client.FetchStationAQ(ctx, lat, lon, a.openaqRadiusM)
-			})
-			if err != nil {
-				fail("station_aq", err)
-				return
-			}
-			conds.StationAQ = st // nil = свежих станций в радиусе нет — не ошибка
-		}()
-	}
-
 	wg.Wait()
-	if len(conds.Errors) == 0 {
-		conds.Errors = nil
+
+	for _, apply := range applies {
+		apply(conds)
 	}
+	conds.Errors = errs // nil, если ошибок не было
 	conds.DayIndex = wellbeing.DayQualityIndex(conds)
 	return conds
+}
+
+// TimezoneAt — часовой пояс точки (IANA) из ответа погоды.
+// Сетка кэша делает повторные вызовы дешёвыми; при недоступности
+// источника возвращается "UTC".
+func (a *Aggregator) TimezoneAt(ctx context.Context, lat, lon float64) string {
+	w, err := a.weather.cache.GetOrFetch(ctx, a.gridKey(lat, lon), func(ctx context.Context) (*model.Weather, error) {
+		return a.weather.fetch(ctx, a.client, lat, lon)
+	})
+	if err != nil || w == nil || w.Timezone == "" {
+		return "UTC"
+	}
+	return w.Timezone
 }
 
 // Forecast — сводка условий на завтра для точки (кэш по ячейке сетки).
@@ -212,19 +204,16 @@ func (a *Aggregator) Forecast(ctx context.Context, lat, lon float64) (*model.For
 	})
 }
 
-// WarmGlobal — прогрев глобальных кэшей (геомагнитика, сейсмика) при старте.
+// WarmGlobal — прогрев глобальных кэшей источников при старте
+// (геомагнитика, сейсмика). Местные кэши прогреваются запросами.
 func (a *Aggregator) WarmGlobal(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	var wg sync.WaitGroup
-	for _, f := range []func(){
-		func() { _, _ = a.ipgCache.GetOrFetch(ctx, "ipg", a.client.FetchIPG) },
-		func() { _, _ = a.kpCache.GetOrFetch(ctx, "kp", a.client.FetchKp) },
-		func() { _, _ = a.quakeCache.GetOrFetch(ctx, "usgs_day", a.client.FetchQuakes) },
-	} {
-		f := f
+	for _, src := range a.sources {
 		wg.Add(1)
-		go func() { defer wg.Done(); f() }()
+		go func(src runtimeSource) {
+			defer wg.Done()
+			src.warm(ctx, a)
+		}(src)
 	}
 	wg.Wait()
 }

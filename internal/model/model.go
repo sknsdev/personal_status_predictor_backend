@@ -8,7 +8,8 @@ type User struct {
 	Name      string    `json:"name"`
 	Latitude  float64   `json:"latitude"`
 	Longitude float64   `json:"longitude"`
-	Timezone  string    `json:"timezone"`
+	Timezone  string    `json:"timezone"` // IANA, напр. Europe/Moscow; резолвится по координатам
+	Locale    string    `json:"locale"`   // BCP-47 первичный подтег (en/ru…) — язык ответов API
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -172,7 +173,7 @@ type Rating struct {
 	Value   int       `json:"value"`
 	Note    string    `json:"note,omitempty"`
 	RatedAt time.Time `json:"rated_at"`
-	RatedOn string    `json:"rated_on"` // YYYY-MM-DD (UTC), одна оценка на день
+	RatedOn string    `json:"rated_on"` // YYYY-MM-DD в таймзоне пользователя, одна оценка на местный день
 }
 
 // ForecastWeather — прогноз погоды на завтра (daily-строка Open-Meteo).

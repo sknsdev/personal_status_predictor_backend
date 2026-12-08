@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"psp/internal/cache"
 	"psp/internal/model"
 )
 
@@ -55,4 +56,31 @@ func (c *Client) FetchKp(ctx context.Context) (*model.KpIndex, error) {
 	}
 	last := r[len(r)-1]
 	return &model.KpIndex{Time: last.TimeTag, Kp: last.EstimatedKp}, nil
+}
+
+// spaceWeatherSource — составной источник «космическая погода»:
+// сводка ИПГ (Росгидромет) + планетарный Kp (SWPC). Отказ одного
+// из двух не рушит блок — в Conditions уходит то, что доступно;
+// ошибка ставится только при отказе обоих.
+type spaceWeatherSource struct {
+	ipgCache *cache.TTL[*model.IPGStatus]
+	kpCache  *cache.TTL[*model.KpIndex] // общий кэш агрегатора
+}
+
+func (s *spaceWeatherSource) name() string { return "space_weather" }
+
+func (s *spaceWeatherSource) run(ctx context.Context, a *Aggregator, _, _ float64) (func(*model.Conditions), error) {
+	ipg, errIPG := s.ipgCache.GetOrFetch(ctx, "ipg", a.client.FetchIPG)
+	kp, errKp := s.kpCache.GetOrFetch(ctx, "kp", a.client.FetchKp)
+	if errIPG != nil && errKp != nil {
+		return nil, errKp
+	}
+	return func(m *model.Conditions) {
+		m.SpaceWeather = &model.SpaceWeather{IPG: ipg, KpLatest: kp}
+	}, nil
+}
+
+func (s *spaceWeatherSource) warm(ctx context.Context, a *Aggregator) {
+	_, _ = s.ipgCache.GetOrFetch(ctx, "ipg", a.client.FetchIPG)
+	_, _ = s.kpCache.GetOrFetch(ctx, "kp", a.client.FetchKp)
 }

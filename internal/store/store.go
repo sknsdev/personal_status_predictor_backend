@@ -35,6 +35,9 @@ func Connect(ctx context.Context, url string) (*Store, error) {
 
 func (s *Store) Close() { s.pool.Close() }
 
+// Ping — живость соединения с БД (для /healthz).
+func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
+
 // Migrate применяет все SQL-файлы из migrations/ по порядку имени.
 // Скрипты идемпотентны (IF NOT EXISTS), отдельная таблица миграций не нужна.
 func (s *Store) Migrate(ctx context.Context) error {
@@ -59,7 +62,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 
 func scanUser(row pgx.Row) (*model.User, error) {
 	var u model.User
-	err := row.Scan(&u.ID, &u.Name, &u.Latitude, &u.Longitude, &u.Timezone, &u.CreatedAt, &u.UpdatedAt)
+	err := row.Scan(&u.ID, &u.Name, &u.Latitude, &u.Longitude, &u.Timezone, &u.Locale, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -69,21 +72,24 @@ func scanUser(row pgx.Row) (*model.User, error) {
 	return &u, nil
 }
 
-func (s *Store) CreateUser(ctx context.Context, name string, lat, lon float64, tz string) (*model.User, error) {
+func (s *Store) CreateUser(ctx context.Context, name string, lat, lon float64, tz, locale string) (*model.User, error) {
 	if tz == "" {
-		tz = "auto"
+		tz = "UTC"
+	}
+	if locale == "" {
+		locale = "en"
 	}
 	row := s.pool.QueryRow(ctx,
-		`INSERT INTO users (name, latitude, longitude, timezone)
-		 VALUES ($1, $2, $3, $4)
-		 RETURNING id, name, latitude, longitude, timezone, created_at, updated_at`,
-		name, lat, lon, tz)
+		`INSERT INTO users (name, latitude, longitude, timezone, locale)
+		 VALUES ($1, $2, $3, $4, $5)
+		 RETURNING id, name, latitude, longitude, timezone, locale, created_at, updated_at`,
+		name, lat, lon, tz, locale)
 	return scanUser(row)
 }
 
 func (s *Store) GetUser(ctx context.Context, id int64) (*model.User, error) {
 	row := s.pool.QueryRow(ctx,
-		`SELECT id, name, latitude, longitude, timezone, created_at, updated_at
+		`SELECT id, name, latitude, longitude, timezone, locale, created_at, updated_at
 		 FROM users WHERE id = $1`, id)
 	return scanUser(row)
 }
@@ -91,7 +97,7 @@ func (s *Store) GetUser(ctx context.Context, id int64) (*model.User, error) {
 // ListUsers — все пользователи (для фонового снапшотинга).
 func (s *Store) ListUsers(ctx context.Context) ([]model.User, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, name, latitude, longitude, timezone, created_at, updated_at
+		`SELECT id, name, latitude, longitude, timezone, locale, created_at, updated_at
 		 FROM users ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -100,7 +106,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]model.User, error) {
 	out := make([]model.User, 0, 8)
 	for rows.Next() {
 		var u model.User
-		if err := rows.Scan(&u.ID, &u.Name, &u.Latitude, &u.Longitude, &u.Timezone, &u.CreatedAt, &u.UpdatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Name, &u.Latitude, &u.Longitude, &u.Timezone, &u.Locale, &u.CreatedAt, &u.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -108,8 +114,8 @@ func (s *Store) ListUsers(ctx context.Context) ([]model.User, error) {
 	return out, rows.Err()
 }
 
-// UpdateUserGeo обновляет только переданные поля (nil — не трогать).
-func (s *Store) UpdateUserGeo(ctx context.Context, id int64, name *string, lat, lon *float64, tz *string) (*model.User, error) {
+// UpdateUser обновляет только переданные поля (nil — не трогать).
+func (s *Store) UpdateUser(ctx context.Context, id int64, name *string, lat, lon *float64, tz, locale *string) (*model.User, error) {
 	cur, err := s.GetUser(ctx, id)
 	if err != nil {
 		return nil, err
@@ -123,14 +129,17 @@ func (s *Store) UpdateUserGeo(ctx context.Context, id int64, name *string, lat, 
 	if lon != nil {
 		cur.Longitude = *lon
 	}
-	if tz != nil {
+	if tz != nil && *tz != "" {
 		cur.Timezone = *tz
 	}
+	if locale != nil && *locale != "" {
+		cur.Locale = *locale
+	}
 	row := s.pool.QueryRow(ctx,
-		`UPDATE users SET name = $2, latitude = $3, longitude = $4, timezone = $5, updated_at = now()
+		`UPDATE users SET name = $2, latitude = $3, longitude = $4, timezone = $5, locale = $6, updated_at = now()
 		 WHERE id = $1
-		 RETURNING id, name, latitude, longitude, timezone, created_at, updated_at`,
-		id, cur.Name, cur.Latitude, cur.Longitude, cur.Timezone)
+		 RETURNING id, name, latitude, longitude, timezone, locale, created_at, updated_at`,
+		id, cur.Name, cur.Latitude, cur.Longitude, cur.Timezone, cur.Locale)
 	return scanUser(row)
 }
 
@@ -204,10 +213,29 @@ func scanRating(row pgx.Row) (*model.Rating, error) {
 	return &rt, nil
 }
 
-// UpsertRating — оценка самочувствия за день: повторная за тот же день
-// перезаписывает предыдущую (UNIQUE(user_id, rated_on)).
-func (s *Store) UpsertRating(ctx context.Context, userID int64, value int, note string, ratedAt time.Time) (*model.Rating, error) {
-	ratedOn := ratedAt.UTC().Format("2006-01-02")
+// loadLocation — надёжная загрузка IANA-зоны; "auto"/мусор → UTC.
+func loadLocation(tz string) *time.Location {
+	if tz == "" || tz == "auto" {
+		return time.UTC
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}
+
+// dayInLocation — календарный день момента в таймзоне пользователя.
+// Оценка самочувствия привязывается к местному дню, а не к UTC-дню:
+// пользователь в Токио и пользователь в Нью-Йорке оценивают каждый свой день.
+func dayInLocation(t time.Time, tz string) string {
+	return t.In(loadLocation(tz)).Format("2006-01-02")
+}
+
+// UpsertRating — оценка самочувствия за местный день: повторная за тот же
+// день перезаписывает предыдущую (UNIQUE(user_id, rated_on)).
+func (s *Store) UpsertRating(ctx context.Context, userID int64, value int, note string, ratedAt time.Time, tz string) (*model.Rating, error) {
+	ratedOn := dayInLocation(ratedAt, tz)
 	row := s.pool.QueryRow(ctx,
 		`INSERT INTO ratings (user_id, value, note, rated_at, rated_on)
 		 VALUES ($1, $2, $3, $4, $5)

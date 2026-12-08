@@ -28,6 +28,7 @@ type Config struct {
 	OpenAQKey        string        // PSP_OPENAQ_KEY — OpenAQ (станции AQ), пусто = источник выключен
 	OpenAQRadiusM    int           // PSP_OPENAQ_RADIUS_M — радиус поиска станции
 	SnapshotPoll     time.Duration // PSP_SNAPSHOT_POLL — период фонового снапшотинга всех пользователей
+	SnapshotWorkers  int           // PSP_SNAPSHOT_WORKERS — параллельность фонового снапшотинга
 }
 
 func str(key, def string) string {
@@ -80,6 +81,7 @@ func Load() Config {
 		OpenAQKey:        str("PSP_OPENAQ_KEY", ""),
 		OpenAQRadiusM:    int(f64("PSP_OPENAQ_RADIUS_M", 25000)),
 		SnapshotPoll:     dur("PSP_SNAPSHOT_POLL", 5*time.Minute),
+		SnapshotWorkers:  int(f64("PSP_SNAPSHOT_WORKERS", 8)),
 	}
 }
 
