@@ -32,6 +32,8 @@ func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.Handle("GET /metrics", metrics.Handler())
+	mux.HandleFunc("GET /openapi.yaml", s.openapiHandler)
+	mux.HandleFunc("GET /docs", s.docsHandler)
 	mux.HandleFunc("GET /api/v1/i18n", s.i18nCatalog)
 	mux.HandleFunc("POST /api/v1/users", s.createUser)
 	mux.HandleFunc("GET /api/v1/users/{id}", s.getUser)

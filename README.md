@@ -431,6 +431,29 @@ ML накапливается автоматически, даже если ни
 - `docker compose up -d --build` поднимает полный стек: PostgreSQL 17 +
   сервер (сервис `app`, читает переменные из окружения compose).
 
+## Документация и генерация клиентов
+
+- **`GET /openapi.yaml`** — полная OpenAPI 3.1-спецификация (embedded в бинарь,
+  источник истины: `internal/api/openapi.yaml`). Все маршруты, схемы запросов и
+  ответов, коды ошибок, примеры; валидность спецификации проверяется тестом
+  `TestOpenAPISpecIsValidYAML` в CI.
+- **`GET /docs`** — интерактивный Swagger UI для этой спецификации.
+- Генерация клиентов одним шагом через
+  [openapi-generator](https://openapi-generator.tech/docs/installation):
+
+```bash
+# TypeScript-клиент для фронтенда
+openapi-generator-cli generate -i http://localhost:8080/openapi.yaml \
+  -g typescript-axios -o ./client-ts
+
+# Python-клиент для анализа данных / скриптов
+openapi-generator-cli generate -i http://localhost:8080/openapi.yaml \
+  -g python -o ./client-py
+```
+
+GraphQL не используется намеренно: API точечный и хорошо кэшируемый,
+вложенной агрегации на клиенте не нужно.
+
 ## Замеры
 
 - Холодный запрос (4 базовых источника параллельно): ~330 мс; с включёнными

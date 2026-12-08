@@ -1,0 +1,1029 @@
+openapi: 3.1.0
+info:
+  title: Personal Status Predictor API
+  version: 1.0.0
+  summary: "Природные условия + самочувствие: сбор, индекс дня и предсказание на завтра"
+  description: |
+    REST API по геолокации пользователя: сводка природных условий (погода,
+    качество воздуха и пыльца, космическая погода, сейсмичность, пожары,
+    климатические нормы), объяснимый **индекс качества дня (0–100)**, личные
+    самооценки самочувствия и предсказание самочувствия на завтра.
+
+    ### Аутентификация
+    Все маршруты `/users/{id}/...` требуют персональный токен:
+    `Authorization: Bearer <api_token>` или `X-API-Key: <api_token>`.
+    Токен выдаётся при `POST /api/v1/users` и при `POST /users/{id}/token/reset`
+    (в остальных ответах скрыт). Чужой `{id}` → `403 forbidden`.
+    Публичны только координатные запросы (`lat`+`lon`), `/healthz`, `/metrics`,
+    `/openapi.yaml`, `/docs`, `/api/v1/i18n` — их защищает rate limit
+    (token bucket, `429 rate_limited`).
+
+    ### Ошибки и локализация
+    Единый формат ошибки: `{"error":{"code":"...","message":"..."}}`.
+    `code` — стабильный машиночитаемый идентификатор; `message` — текст на
+    языке пользователя (`?lang=` → `user.locale` → `Accept-Language`).
+    Подписи факторов, признаков и уровней уверенности для своего UI клиент
+    берёт из `GET /api/v1/i18n` — доменные ответы содержат только стабильные id.
+
+    ### Часовые пояса
+    День оценки (`rated_on`) считается в таймзоне пользователя; утренний
+    дайджест отправляется по его местному времени. Клиент ничего не конвертирует.
+
+    ### CORS
+    Разрешён для браузерных клиентов (`Access-Control-Allow-Origin: *`,
+    OPTIONS preflight → 204).
+servers:
+  - url: http://localhost:8080
+    description: Локальный запуск
+tags:
+  - name: Users
+  - name: Ratings
+  - name: Conditions
+  - name: Forecast
+  - name: Profile
+  - name: Notifications
+  - name: Export
+  - name: System
+
+security:
+  - bearerAuth: []
+  - apiKeyAuth: []
+
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      summary: Проверка живости
+      security: []
+      tags: [System]
+      responses:
+        "200":
+          description: Сервер жив
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, const: ok }
+        "503":
+          description: БД недоступна (degraded)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, const: degraded }
+                  db: { type: string, const: unreachable }
+
+  /metrics:
+    get:
+      operationId: getMetrics
+      summary: Prometheus-метрики (запросы, источники, кэши, снапшоты, дайджесты)
+      security: []
+      tags: [System]
+      responses:
+        "200":
+          description: Метрики в формате Prometheus text
+          content:
+            text/plain:
+              schema: { type: string }
+
+  /openapi.yaml:
+    get:
+      operationId: getOpenAPISpec
+      summary: Эта спецификация (embedded в бинарь)
+      security: []
+      tags: [System]
+      responses:
+        "200":
+          description: OpenAPI 3.1-спецификация
+          content:
+            application/yaml:
+              schema: { type: string }
+
+  /docs:
+    get:
+      operationId: getDocs
+      summary: Swagger UI для этой спецификации
+      security: []
+      tags: [System]
+      responses:
+        "200":
+          description: HTML-страница Swagger UI
+          content:
+            text/html:
+              schema: { type: string }
+
+  /api/v1/i18n:
+    get:
+      operationId: getI18n
+      summary: Каталог локализации (тексты ошибок, подписи факторов и уровней)
+      security: []
+      tags: [System]
+      parameters:
+        - name: lang
+          in: query
+          description: "Язык каталога (en/ru); без параметра — из Accept-Language"
+          schema: { type: string, enum: [en, ru] }
+        - name: Accept-Language
+          in: header
+          description: Используется, если нет ?lang
+          schema: { type: string, example: "ru-RU,ru;q=0.9,en;q=0.8" }
+      responses:
+        "200":
+          description: Каталог
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/I18nResponse" }
+
+  /api/v1/users:
+    post:
+      operationId: createUser
+      summary: Регистрация (в ответе — api_token, сохраните его)
+      security: []
+      tags: [Users]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UserCreate" }
+            examples:
+              moscow:
+                value: { name: "Иван", latitude: 55.7558, longitude: 37.6173, locale: ru }
+      responses:
+        "201":
+          description: Пользователь создан; api_token показывается только здесь
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/users/{id}:
+    parameters:
+      - $ref: "#/components/parameters/UserId"
+    get:
+      operationId: getUser
+      summary: Профиль пользователя (токен в ответе скрыт)
+      tags: [Users]
+      responses:
+        "200":
+          description: Пользователь
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: patchUser
+      summary: Частичное обновление (переезд — таймзона пересчитается по координатам)
+      tags: [Users]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UserPatch" }
+            examples:
+              move:
+                value: { latitude: 56.9587, longitude: 24.1058 }
+      responses:
+        "200":
+          description: Обновлённый пользователь
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/users/{id}/token/reset:
+    post:
+      operationId: resetToken
+      summary: Перевыпуск api_token (старый перестаёт работать)
+      tags: [Users]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: Новый токен
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResetResponse" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/users/{id}/ratings:
+    parameters:
+      - $ref: "#/components/parameters/UserId"
+    post:
+      operationId: postRating
+      summary: "Самооценка самочувствия 0–100 (upsert: одна на местный день)"
+      description: |
+        День считается в таймзоне пользователя: повторная оценка за тот же
+        местный день перезаписывает предыдущую. `rated_at` (RFC3339) — опционально
+        задним числом; день тоже считается по таймзоне пользователя на тот момент.
+      tags: [Ratings]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RatingInput" }
+            examples:
+              today:
+                value: { value: 80, note: "нормальный день" }
+              backdated:
+                value: { value: 62, rated_at: "2026-12-05T21:30:00Z" }
+      responses:
+        "201":
+          description: Оценка записана (и соединена с ближайшим снапшотом условий ±24 ч)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Rating" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    get:
+      operationId: listRatings
+      summary: История самооценок, свежие первыми
+      tags: [Ratings]
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100, minimum: 1, maximum: 1000 }
+      responses:
+        "200":
+          description: Список оценок
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RatingList" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/conditions:
+    get:
+      operationId: getConditions
+      summary: Сводка природных условий (иначе — снапшот в историю)
+      description: |
+        Требуется `user_id` (нужен токен; ответ сохраняется в историю не чаще
+        `PSP_SNAPSHOT_INTERVAL`) ИЛИ пара `lat`+`lon` (публично).
+        Каждый блок независим: при отказе источника блок отсутствует или в
+        `errors` лежит сообщение, остальное отдаётся.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - {}
+      tags: [Conditions]
+      parameters:
+        - name: user_id
+          in: query
+          description: Либо user_id (с токеном), либо lat+lon
+          schema: { type: integer, format: int64 }
+        - name: lat
+          in: query
+          schema: { type: number, minimum: -90, maximum: 90 }
+        - name: lon
+          in: query
+          schema: { type: number, minimum: -180, maximum: 180 }
+      responses:
+        "200":
+          description: Сводка условий с индексом дня
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Conditions" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/day-index:
+    get:
+      operationId: getDayIndex
+      summary: Только индекс качества дня (скор + разбор факторов)
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - {}
+      tags: [Conditions]
+      parameters:
+        - name: user_id
+          in: query
+          schema: { type: integer, format: int64 }
+        - name: lat
+          in: query
+          schema: { type: number, minimum: -90, maximum: 90 }
+        - name: lon
+          in: query
+          schema: { type: number, minimum: -180, maximum: 180 }
+      responses:
+        "200":
+          description: Легковесный ответ со скором и факторами
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DayIndexResponse" }
+              example:
+                location: { latitude: 55.7558, longitude: 37.6173, timezone: Europe/Moscow }
+                fetched_at: "2026-12-08T16:22:00Z"
+                day_index:
+                  score: 82.9
+                  factors:
+                    - { name: humid_air, delta: -5.0 }
+                    - { name: air_quality, delta: -11.3 }
+                    - { name: short_daylight, delta: -0.8 }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/users/{id}/forecast:
+    get:
+      operationId: getForecast
+      summary: Предсказание самочувствия на завтра
+      description: |
+        Цепочка методов по числу оценок: `index_only` (0) → `index_shift` (1–4)
+        → `ridge_regression` (≥5). Kp — официальный 3-day forecast NOAA SWPC
+        (`kp_source: forecast`), при недоступности — персистентность (`persisted`).
+        При ≥12 оценках качество меряется hold-out'ом по времени: `r2`/`mae`
+        относятся к оценкам, которых модель не видела.
+      tags: [Forecast]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: Прогноз
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ForecastResponse" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "502":
+          $ref: "#/components/responses/ForecastFailed"
+
+  /api/v1/users/{id}/backfill:
+    post:
+      operationId: backfillHistory
+      summary: Заполнить историю задним числом (Open-Meteo past_days)
+      description: |
+        Для каждого ещё не покрытого локального дня пишется снапшот с погодой,
+        AQ и посчитанным индексом (по климат-норме того месяца). Уже покрытые
+        дни пропускаются — повторный вызов пишет 0. Потолок — PSP_BACKFILL_MAX_DAYS
+        (по умолчанию 92, лимит Open-Meteo). Вместе с оценками задним числом
+        (`rated_at`) позволяет быстро набрать обучающие пары.
+      tags: [Ratings]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+        - name: days
+          in: query
+          schema: { type: integer, default: 30, minimum: 1, maximum: 92 }
+          description: Сколько прошедших дней заполнить (1..PSP_BACKFILL_MAX_DAYS)
+      responses:
+        "200":
+          description: Сколько дней записано и какие именно
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BackfillResponse" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/users/{id}/profile:
+    get:
+      operationId: getProfile
+      summary: Личные триггеры самочувствия (топ факторов по вкладу)
+      description: |
+        Топ-8 признаков по `impact` (|вес ridge-модели| × разброс признака в
+        истории). Требует ≥5 оценок, иначе `400 profile_low_data`.
+      tags: [Profile]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: Профиль
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProfileResponse" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/users/{id}/notify:
+    post:
+      operationId: setNotify
+      summary: Настроить утренний дайджест (местный час + webhook)
+      description: |
+        `null`/отсутствие поля выключает настройку. Каждый местный день, когда
+        время перешагнуло `hour`, сервер отправляет POST на `webhook_url`:
+
+        ```json
+        {
+          "type": "morning_digest",
+          "user_id": 3,
+          "local_date": "2026-12-08",
+          "language": "ru",
+          "day_index": {
+            "score": 82.9,
+            "factors": [{ "id": "air_quality", "label": "качество воздуха", "delta": -11.3 }]
+          },
+          "prompt": "Как вы себя чувствовали вчера? Оцените день от 0 до 100."
+        }
+        ```
+
+        Успех (2xx) фиксирует отправку; неудача — повтор на следующем тике.
+      tags: [Notifications]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NotifyInput" }
+            examples:
+              enable:
+                value: { hour: 8, webhook_url: "https://example.com/hook" }
+              disable:
+                value: { hour: null, webhook_url: null }
+      responses:
+        "200":
+          description: Пользователь с обновлёнными настройками (токен скрыт)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/users/{id}/export:
+    get:
+      operationId: exportData
+      summary: Экспорт данных пользователя (оценки + соединённые снимки условий)
+      tags: [Export]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+        - name: format
+          in: query
+          schema: { type: string, enum: [json, csv], default: json }
+      responses:
+        "200":
+          description: "JSON — машинный формат; CSV — заголовок rated_on,value,note,rated_at,conditions"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExportResponse" }
+            text/csv:
+              schema: { type: string }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/users/{id}/history:
+    get:
+      operationId: getHistory
+      summary: Снимки условий из истории
+      tags: [Export]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100, minimum: 1, maximum: 1000 }
+      responses:
+        "200":
+          description: Снимки условий
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HistoryResponse" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: "Authorization: Bearer <api_token>"
+    apiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: "X-API-Key: <api_token>"
+
+  parameters:
+    UserId:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, format: int64, minimum: 1 }
+      description: ID пользователя (совпадает с владельцем токена, иначе 403)
+
+  responses:
+    BadRequest:
+      description: "Некорректный запрос (коды: invalid_json, invalid_id, name_required, invalid_coords, locale_invalid, value_range, limit_range, rated_at_invalid, from_invalid, to_invalid, point_required, days_range, hour_range, webhook_invalid, profile_low_data, export_bad_format)"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Unauthorized:
+      description: "Токен отсутствует или неизвестен (auth_required)"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Forbidden:
+      description: "Токен чужого пользователя (forbidden)"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    NotFound:
+      description: "Пользователь не найден (user_not_found)"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    TooManyRequests:
+      description: "Rate limit исчерпан (rate_limited)"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    ForecastFailed:
+      description: "Внешние источники прогноза недоступны (forecast_failed)"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, example: user_not_found }
+            message: { type: string, example: "пользователь не найден" }
+
+    UserCreate:
+      type: object
+      required: [name, latitude, longitude]
+      properties:
+        name: { type: string, minLength: 1 }
+        latitude: { type: number, minimum: -90, maximum: 90 }
+        longitude: { type: number, minimum: -180, maximum: 180 }
+        locale:
+          type: string
+          description: "en/ru (или полные теги: ru-RU → ru; неизвестное → en)"
+          example: ru
+
+    UserPatch:
+      type: object
+      properties:
+        name: { type: string, minLength: 1 }
+        latitude: { type: number, minimum: -90, maximum: 90 }
+        longitude: { type: number, minimum: -180, maximum: 180 }
+        locale: { type: string, enum: [en, ru] }
+
+    User:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        latitude: { type: number }
+        longitude: { type: number }
+        timezone: { type: string, description: IANA, напр. Europe/Moscow }
+        locale: { type: string, description: "язык сообщений API (en/ru)" }
+        api_token:
+          type: string
+          description: Только в ответах POST /users и POST /users/{id}/token/reset
+          readOnly: true
+        notify_hour:
+          type: [integer, "null"]
+          description: Местный час отправки дайджеста (0–23), null = выключен
+        webhook_url:
+          type: [string, "null"]
+          description: Куда отправлять дайджест, null = выключен
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    TokenResetResponse:
+      type: object
+      properties:
+        user_id: { type: integer, format: int64 }
+        api_token: { type: string }
+
+    RatingInput:
+      type: object
+      required: [value]
+      properties:
+        value: { type: integer, minimum: 0, maximum: 100 }
+        note: { type: string }
+        rated_at:
+          type: string
+          format: date-time
+          description: Опционально задним числом (RFC3339); день — по таймзоне пользователя
+
+    Rating:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        user_id: { type: integer, format: int64 }
+        value: { type: integer, minimum: 0, maximum: 100 }
+        note: { type: string }
+        rated_at: { type: string, format: date-time }
+        rated_on: { type: string, description: "YYYY-MM-DD в таймзоне пользователя" }
+
+    RatingList:
+      type: object
+      properties:
+        user_id: { type: integer, format: int64 }
+        count: { type: integer }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Rating" }
+
+    Location:
+      type: object
+      properties:
+        latitude: { type: number }
+        longitude: { type: number }
+        timezone: { type: string }
+
+    Weather:
+      type: object
+      properties:
+        timezone: { type: string }
+        time: { type: string }
+        temperature_c: { type: number }
+        apparent_temperature_c: { type: number }
+        humidity_pct: { type: number }
+        surface_pressure_hpa: { type: number }
+        pressure_msl_hpa: { type: number }
+        pressure_trend_3h_hpa:
+          type: number
+          description: "+ рост, − падение за 3 ч (метеопатический триггер)"
+        wind_speed_kmh: { type: number }
+        wind_gusts_kmh: { type: number }
+        wind_direction_deg: { type: number }
+        cloud_cover_pct: { type: number }
+        precipitation_mm: { type: number }
+        weather_code: { type: integer, description: WMO-код Open-Meteo }
+        uv_index: { type: number }
+        sunrise: { type: string }
+        sunset: { type: string }
+        daylight_seconds: { type: number }
+        temp_min_c: { type: number }
+        temp_max_c: { type: number }
+        pressure_msl_min_hpa: { type: number }
+        pressure_msl_max_hpa: { type: number }
+
+    AirQuality:
+      type: object
+      properties:
+        time: { type: string }
+        pm2_5: { type: number }
+        pm10: { type: number }
+        european_aqi: { type: number }
+        ozone: { type: number }
+        nitrogen_dioxide: { type: number }
+        sulphur_dioxide: { type: number }
+        carbon_monoxide: { type: number }
+        dust: { type: number }
+        pollen:
+          type: object
+          description: "Только ненулевые: alder/birch/grass/ragweed (зёрна/м³)"
+          additionalProperties: { type: number }
+
+    StationAQ:
+      type: object
+      description: Свежие инструментальные замеры ближайшей станции (не старше 48 ч)
+      properties:
+        station_id: { type: integer, format: int64 }
+        name: { type: string }
+        distance_km: { type: number }
+        updated_at: { type: string, format: date-time }
+        values:
+          type: object
+          description: "pm25/pm10/o3/no2/so2/co → мкг/м³"
+          additionalProperties: { type: number }
+
+    IPGField:
+      type: object
+      properties:
+        time: { type: string }
+        ball: { type: integer }
+        kp: { type: integer }
+        description: { type: string }
+
+    IPGStatus:
+      type: object
+      properties:
+        xray: { $ref: "#/components/schemas/IPGField" }
+        magnetic: { $ref: "#/components/schemas/IPGField" }
+        particles: { $ref: "#/components/schemas/IPGField" }
+
+    KpIndex:
+      type: object
+      properties:
+        time: { type: string }
+        kp: { type: number }
+
+    SpaceWeather:
+      type: object
+      properties:
+        ipg: { $ref: "#/components/schemas/IPGStatus" }
+        kp_latest: { $ref: "#/components/schemas/KpIndex" }
+
+    QuakeEvent:
+      type: object
+      properties:
+        magnitude: { type: number }
+        place: { type: string }
+        time: { type: string }
+        distance_km: { type: number }
+        depth_km: { type: number }
+
+    Seismic:
+      type: object
+      properties:
+        fetched_at: { type: string, format: date-time }
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/QuakeEvent" }
+
+    Fire:
+      type: object
+      properties:
+        latitude: { type: number }
+        longitude: { type: number }
+        bright_ti4: { type: number, description: яркость очага, К }
+        frp_mw: { type: number, description: радиационная мощность, МВт }
+        confidence: { type: string }
+        satellite: { type: string, example: N20 }
+        acquired_at: { type: string, description: UTC RFC3339 }
+        distance_km: { type: number }
+
+    Fires:
+      type: object
+      properties:
+        fetched_at: { type: string, format: date-time }
+        radius_km: { type: number }
+        count: { type: integer, description: Все очаги в радиусе }
+        nearest_km: { type: number }
+        max_frp_mw: { type: number }
+        fires:
+          type: array
+          description: Ближайшие (лимит PSP_FIRE_LIMIT)
+          items: { $ref: "#/components/schemas/Fire" }
+
+    ClimateNormals:
+      type: object
+      description: Сезонная норма месяца для этой точки (ERA5-архив); индекс меряет отклонения от неё
+      properties:
+        month: { type: integer }
+        years: { type: integer }
+        normal_temp_c: { type: number }
+        normal_pressure_hpa: { type: number }
+
+    IndexFactor:
+      type: object
+      properties:
+        name: { type: string, description: стабильный id фактора (подпись — в /api/v1/i18n) }
+        delta: { type: number, description: штраф в пунктах (отрицательный) }
+
+    DayIndex:
+      type: object
+      properties:
+        score: { type: number, minimum: 0, maximum: 100 }
+        factors:
+          type: array
+          items: { $ref: "#/components/schemas/IndexFactor" }
+
+    Conditions:
+      type: object
+      description: Каждый блок независим — отказ источника не ломает ответ
+      properties:
+        location: { $ref: "#/components/schemas/Location" }
+        fetched_at: { type: string, format: date-time }
+        weather: { $ref: "#/components/schemas/Weather" }
+        air_quality: { $ref: "#/components/schemas/AirQuality" }
+        station_aq: { $ref: "#/components/schemas/StationAQ" }
+        space_weather: { $ref: "#/components/schemas/SpaceWeather" }
+        seismic: { $ref: "#/components/schemas/Seismic" }
+        fires: { $ref: "#/components/schemas/Fires" }
+        climate: { $ref: "#/components/schemas/ClimateNormals" }
+        day_index: { $ref: "#/components/schemas/DayIndex" }
+        errors:
+          type: object
+          description: Ошибки источников (имя блока → сообщение), null когда всё хорошо
+          additionalProperties: { type: string }
+
+    DayIndexResponse:
+      type: object
+      properties:
+        location: { $ref: "#/components/schemas/Location" }
+        fetched_at: { type: string, format: date-time }
+        day_index: { $ref: "#/components/schemas/DayIndex" }
+
+    Prediction:
+      type: object
+      properties:
+        value: { type: number, minimum: 0, maximum: 100 }
+        confidence: { type: string, enum: [very_low, low, medium, high] }
+        method: { type: string, enum: [index_only, index_shift, ridge_regression] }
+        range_low: { type: number }
+        range_high: { type: number }
+
+    ModelInfo:
+      type: object
+      properties:
+        samples: { type: integer, description: Число обучающих пар }
+        r2: { type: number, description: Hold-out R² (только при ≥12 оценках) }
+        mae: { type: number, description: Средняя ошибка на отложенных оценках }
+        holdout: { type: integer, description: Сколько оценок отложено на проверку }
+        mean_rating: { type: number }
+        weights:
+          type: object
+          description: Веса ridge-регрессии по признакам (bias, day_index, temp_mean, …)
+          additionalProperties: { type: number }
+
+    ForecastWeather:
+      type: object
+      properties:
+        date: { type: string, description: YYYY-MM-DD }
+        temp_max_c: { type: number }
+        temp_min_c: { type: number }
+        pressure_msl_max_hpa: { type: number }
+        pressure_msl_min_hpa: { type: number }
+        precipitation_sum_mm: { type: number }
+        wind_max_kmh: { type: number }
+        uv_index_max: { type: number }
+        sunrise: { type: string }
+        sunset: { type: string }
+        daylight_seconds: { type: number }
+
+    AQForecast:
+      type: object
+      properties:
+        date: { type: string }
+        european_aqi: { type: number, description: Среднее за день }
+        pm2_5: { type: number }
+        pollen_sum: { type: number, description: Максимум суммы пыльцы за час }
+
+    ForecastDay:
+      allOf:
+        - $ref: "#/components/schemas/ForecastWeather"
+        - $ref: "#/components/schemas/AQForecast"
+        - type: object
+          properties:
+            kp_assumed: { type: number }
+            kp_source: { type: string, enum: [persisted, forecast] }
+            day_index: { $ref: "#/components/schemas/DayIndex" }
+
+    ForecastResponse:
+      type: object
+      properties:
+        user_id: { type: integer, format: int64 }
+        generated_at: { type: string, format: date-time }
+        prediction: { $ref: "#/components/schemas/Prediction" }
+        model: { $ref: "#/components/schemas/ModelInfo" }
+        tomorrow: { $ref: "#/components/schemas/ForecastDay" }
+
+    ProfileFactor:
+      type: object
+      properties:
+        feature: { type: string, description: стабильный id признака }
+        label: { type: string, description: подпись на локали пользователя }
+        weight: { type: number, description: "+ улучшает самочувствие, − ухудшает" }
+        impact: { type: number, description: размах вклада в пунктах оценки }
+
+    ProfileResponse:
+      type: object
+      properties:
+        user_id: { type: integer, format: int64 }
+        count: { type: integer }
+        factors:
+          type: array
+          items: { $ref: "#/components/schemas/ProfileFactor" }
+
+    NotifyInput:
+      type: object
+      properties:
+        hour:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 23
+        webhook_url:
+          type: [string, "null"]
+          description: http(s)-адрес; null = выключить дайджест
+
+    BackfillResponse:
+      type: object
+      properties:
+        user_id: { type: integer, format: int64 }
+        days: { type: integer }
+        written: { type: integer, description: Сколько новых дней записано }
+        dates:
+          type: array
+          items: { type: string }
+          description: Записанные дни (YYYY-MM-DD)
+        aq_partial: { type: boolean, description: true, если AQ-источник не ответил }
+
+    ExportPair:
+      type: object
+      properties:
+        rated_on: { type: string }
+        value: { type: integer }
+        note: { type: string }
+        rated_at: { type: string, format: date-time }
+        conditions: { $ref: "#/components/schemas/Conditions" }
+
+    ExportResponse:
+      type: object
+      properties:
+        user_id: { type: integer, format: int64 }
+        generated_at: { type: string, format: date-time }
+        count: { type: integer }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ExportPair" }
+
+    HistoryItem:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        observed_at: { type: string, format: date-time }
+        latitude: { type: number }
+        longitude: { type: number }
+        conditions: { $ref: "#/components/schemas/Conditions" }
+
+    HistoryResponse:
+      type: object
+      properties:
+        user_id: { type: integer, format: int64 }
+        count: { type: integer }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/HistoryItem" }
+
+    I18nCatalog:
+      type: object
+      description: "Тексты на одном языке: коды ошибок, подписи факторов/признаков/уровней"
+      properties:
+        messages:
+          type: object
+          additionalProperties: { type: string }
+        factors:
+          type: object
+          additionalProperties: { type: string }
+        features:
+          type: object
+          additionalProperties: { type: string }
+        confidence:
+          type: object
+          additionalProperties: { type: string }
+
+    I18nResponse:
+      type: object
+      properties:
+        languages:
+          type: array
+          items: { type: string }
+        default: { type: string }
+        catalog: { $ref: "#/components/schemas/I18nCatalog" }
