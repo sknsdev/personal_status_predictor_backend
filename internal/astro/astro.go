@@ -291,12 +291,9 @@ func round1(v float64) float64 { return math.Round(v*10) / 10 }
 // SunSignAt computes the tropical sun sign for a birth date (YYYY-MM-DD),
 // evaluating the sun's apparent longitude at noon UTC of that date.
 func SunSignAt(birthDate string) (string, error) {
-	t, err := time.Parse("2006-01-02", birthDate)
+	lon, err := SunLongitudeAt(birthDate)
 	if err != nil {
 		return "", err
 	}
-	jde := julian.CalendarGregorianToJD(t.Year(), int(t.Month()), float64(t.Day())+0.5)
-	T := (jde - 2451545.0) / 36525
-	lon := norm360(solar.ApparentLongitude(T).Deg())
 	return signOf(lon), nil
 }

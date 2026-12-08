@@ -1215,6 +1215,7 @@ components:
         fires: { $ref: "#/components/schemas/Fires" }
         climate: { $ref: "#/components/schemas/ClimateNormals" }
         astro: { $ref: "#/components/schemas/Astro" }
+        personal: { $ref: "#/components/schemas/Personal" }
         day_index: { $ref: "#/components/schemas/DayIndex" }
         errors:
           type: object
@@ -1261,6 +1262,20 @@ components:
         b: { type: string, description: Тело 2 }
         orb: { type: number, description: Отклонение от точного аспекта, градусы }
 
+    Personal:
+      type: object
+      description: Персональная надстройка индекса дня (нужен user_id с birth_date) — транзиты к натальному Солнцу
+      properties:
+        sun_sign: { type: string, enum: [Aries, Taurus, Gemini, Cancer, Leo, Virgo, Libra, Scorpio, Sagittarius, Capricorn, Aquarius, Pisces] }
+        sun_longitude: { type: number, description: Натальная видимая долгота Солнца (полдень UTC даты рождения) }
+        aspects:
+          type: array
+          description: Транзитные аспекты к натальному Солнцу (b = "Sun"), орбис 6°
+          items: { $ref: "#/components/schemas/AstroAspect" }
+        moon_harmony: { type: string, enum: [harmonious, tense], description: Стихия Луны vs стихия натального Солнца }
+        delta: { type: number, description: "Объяснимое смещение, в пределах [-12, +8]" }
+        personal_day_index: { type: number, minimum: 0, maximum: 100, description: clamp(day_index + delta) }
+
     Horoscope:
       type: object
       description: Текст внешнего источника (freehoroscopeapi.com) для знака на сегодня
@@ -1276,6 +1291,7 @@ components:
         location: { $ref: "#/components/schemas/Location" }
         fetched_at: { type: string, format: date-time }
         day_index: { $ref: "#/components/schemas/DayIndex" }
+        personal: { $ref: "#/components/schemas/Personal" }
 
     Prediction:
       type: object

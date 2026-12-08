@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"psp/internal/astro"
 	"psp/internal/model"
 	"psp/internal/wellbeing"
 )
@@ -53,6 +54,24 @@ func (s *Server) maybeSnapshot(ctx context.Context, userID int64, lat, lon float
 	}
 }
 
+// attachPersonal — персональный блок индекса дня для пользователя с датой
+// рождения. Ошибки не ломают ответ: битая дата или отсутствие астро-данных —
+// блок просто опускается.
+func (s *Server) attachPersonal(u *model.User, conds *model.Conditions) {
+	if u == nil || u.BirthDate == nil || conds.Astro == nil {
+		return
+	}
+	var dayIndex float64
+	if conds.DayIndex != nil {
+		dayIndex = conds.DayIndex.Score
+	}
+	p, err := astro.PersonalFor(*u.BirthDate, dayIndex, conds.Astro)
+	if err != nil {
+		return
+	}
+	conds.Personal = p
+}
+
 // conditions — все природные условия по user_id (геолокация из БД)
 // либо напрямую по lat/lon.
 func (s *Server) conditions(w http.ResponseWriter, r *http.Request) {
@@ -61,6 +80,7 @@ func (s *Server) conditions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conds := s.agg.Conditions(r.Context(), lat, lon)
+	s.attachPersonal(u, conds)
 	if u != nil {
 		s.maybeSnapshot(r.Context(), u.ID, lat, lon, conds)
 	}
@@ -75,6 +95,7 @@ func (s *Server) dayIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conds := s.agg.Conditions(r.Context(), lat, lon)
+	s.attachPersonal(u, conds)
 	if u != nil {
 		s.maybeSnapshot(r.Context(), u.ID, lat, lon, conds)
 	}
@@ -82,6 +103,7 @@ func (s *Server) dayIndex(w http.ResponseWriter, r *http.Request) {
 		"location":   conds.Location,
 		"fetched_at": conds.FetchedAt,
 		"day_index":  conds.DayIndex,
+		"personal":   conds.Personal,
 	})
 }
 

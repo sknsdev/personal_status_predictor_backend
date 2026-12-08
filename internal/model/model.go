@@ -170,6 +170,7 @@ type Conditions struct {
 	Climate      *ClimateNormals   `json:"climate,omitempty"`   // сезонная норма месяца для этой точки
 	DayIndex     *DayIndex         `json:"day_index,omitempty"` // индекс качества дня, считается из блоков выше
 	Astro        *Astro            `json:"astro,omitempty"`     // детерминированная астрономия/астрология, локальный счёт
+	Personal     *Personal         `json:"personal,omitempty"`  // персональная надстройка индекса дня (нужен birth_date)
 	Errors       map[string]string `json:"errors,omitempty"`
 }
 
@@ -205,6 +206,19 @@ type Astro struct {
 	Aspects          []AstroAspect `json:"aspects,omitempty"`
 	AspectCount      int           `json:"aspect_count"`
 	StressAspects    int           `json:"stress_aspects"` // square + opposition
+}
+
+// Personal — персональная надстройка над индексом дня для пользователя
+// с датой рождения: транзиты текущих тел к натальному Солнцу, гармония
+// стихии Луны и дельта (в пределах [−12, +8]), сдвигающая базовый индекс
+// в personal_day_index.
+type Personal struct {
+	SunSign          string         `json:"sun_sign"`
+	SunLongitude     float64        `json:"sun_longitude"` // натальная долгота Солнца, 0..360
+	Aspects          []AstroAspect  `json:"aspects,omitempty"` // транзиты к натальному Солнцу (B = "Sun")
+	MoonHarmony      string         `json:"moon_harmony"`      // harmonious/tense — стихия Луны vs стихия натального Солнца
+	Delta            float64        `json:"delta"`             // смещение, [−12, +8]
+	PersonalDayIndex float64        `json:"personal_day_index"` // clamp(dayIndex+delta), 0..100
 }
 
 // Horoscope — ежедневный текст гороскопа (freehoroscopeapi.com).

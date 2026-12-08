@@ -273,7 +273,9 @@ func (s *Server) adminUserConditions(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusInternalServerError, "internal")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.agg.Conditions(r.Context(), u.Latitude, u.Longitude))
+	conds := s.agg.Conditions(r.Context(), u.Latitude, u.Longitude)
+	s.attachPersonal(u, conds)
+	writeJSON(w, http.StatusOK, conds)
 }
 
 // GET /api/v1/admin/users/{id}/ratings — оценки пользователя.
