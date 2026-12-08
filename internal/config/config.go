@@ -18,6 +18,7 @@ type Config struct {
 	SnapshotInterval time.Duration // PSP_SNAPSHOT_INTERVAL — минимальный интервал записи снапшота в БД
 	SeismicRadiusKm  float64       // PSP_SEISMIC_RADIUS_KM — радиус отбора землетрясений
 	SeismicLimit     int           // PSP_SEISMIC_LIMIT — максимальное число событий в ответе
+	ForecastTTL      time.Duration // PSP_FORECAST_TTL — кэш прогноза «завтра» по ячейке сетки
 }
 
 func str(key, def string) string {
@@ -61,5 +62,6 @@ func Load() Config {
 		SnapshotInterval: dur("PSP_SNAPSHOT_INTERVAL", 15*time.Minute),
 		SeismicRadiusKm:  f64("PSP_SEISMIC_RADIUS_KM", 1000),
 		SeismicLimit:     int(f64("PSP_SEISMIC_LIMIT", 10)),
+		ForecastTTL:      dur("PSP_FORECAST_TTL", 30*time.Minute),
 	}
 }

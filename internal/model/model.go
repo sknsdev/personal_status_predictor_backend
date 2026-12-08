@@ -112,5 +112,60 @@ type Conditions struct {
 	AirQuality   *AirQuality     `json:"air_quality,omitempty"`
 	SpaceWeather *SpaceWeather   `json:"space_weather,omitempty"`
 	Seismic      *Seismic       `json:"seismic,omitempty"`
+	DayIndex     *DayIndex      `json:"day_index,omitempty"` // индекс качества дня, считается из блоков выше
 	Errors       map[string]string `json:"errors,omitempty"`
+}
+
+// IndexFactor — вклад фактора в индекс качества дня (отрицательный штраф в пунктах).
+type IndexFactor struct {
+	Name  string  `json:"name"`
+	Delta float64 `json:"delta"`
+}
+
+// DayIndex — индекс качества дня: 100 = идеально, ниже — хуже.
+// Score собирается из штрафов Factors, каждый штраф объясним.
+type DayIndex struct {
+	Score   float64       `json:"score"`
+	Factors []IndexFactor `json:"factors"`
+}
+
+// Rating — самооценка самочувствия пользователем (0–100, 100 = отлично).
+type Rating struct {
+	ID      int64     `json:"id"`
+	UserID  int64     `json:"user_id"`
+	Value   int       `json:"value"`
+	Note    string    `json:"note,omitempty"`
+	RatedAt time.Time `json:"rated_at"`
+	RatedOn string    `json:"rated_on"` // YYYY-MM-DD (UTC), одна оценка на день
+}
+
+// ForecastWeather — прогноз погоды на завтра (daily-строка Open-Meteo).
+type ForecastWeather struct {
+	Date            string  `json:"date"`
+	TempMax         float64 `json:"temp_max_c"`
+	TempMin         float64 `json:"temp_min_c"`
+	PressureMaxMSL  float64 `json:"pressure_msl_max_hpa"`
+	PressureMinMSL  float64 `json:"pressure_msl_min_hpa"`
+	PrecipSum       float64 `json:"precipitation_sum_mm"`
+	WindMax         float64 `json:"wind_max_kmh"`
+	UVMax           float64 `json:"uv_index_max"`
+	Sunrise         string  `json:"sunrise"`
+	Sunset          string  `json:"sunset"`
+	DaylightSeconds float64 `json:"daylight_seconds"`
+}
+
+// AQForecast — прогноз качества воздуха на завтра (среднее за день).
+type AQForecast struct {
+	Date      string  `json:"date"`
+	EAQI      float64 `json:"european_aqi"`
+	PM25      float64 `json:"pm2_5"`
+	PollenSum float64 `json:"pollen_sum"` // максимум суммы зёрен/м³ за час дня
+}
+
+// ForecastDay — сводка «завтра»: погода + воздух + предполагаемый Kp + индекс дня.
+type ForecastDay struct {
+	*ForecastWeather
+	*AQForecast
+	KpAssumed float64   `json:"kp_assumed"` // персистентность: завтрашний Kp ≈ текущий
+	DayIndex  *DayIndex `json:"day_index"`
 }

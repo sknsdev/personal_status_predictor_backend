@@ -170,3 +170,96 @@ func (s *Store) History(ctx context.Context, userID int64, from, to time.Time, l
 	}
 	return out, rows.Err()
 }
+
+// ---- самооценки самочувствия ----
+
+func scanRating(row pgx.Row) (*model.Rating, error) {
+	var rt model.Rating
+	var ratedOn time.Time
+	err := row.Scan(&rt.ID, &rt.UserID, &rt.Value, &rt.Note, &rt.RatedAt, &ratedOn)
+	if err != nil {
+		return nil, err
+	}
+	rt.RatedOn = ratedOn.Format("2006-01-02")
+	return &rt, nil
+}
+
+// UpsertRating — оценка самочувствия за день: повторная за тот же день
+// перезаписывает предыдущую (UNIQUE(user_id, rated_on)).
+func (s *Store) UpsertRating(ctx context.Context, userID int64, value int, note string, ratedAt time.Time) (*model.Rating, error) {
+	ratedOn := ratedAt.UTC().Format("2006-01-02")
+	row := s.pool.QueryRow(ctx,
+		`INSERT INTO ratings (user_id, value, note, rated_at, rated_on)
+		 VALUES ($1, $2, $3, $4, $5)
+		 ON CONFLICT (user_id, rated_on)
+		 DO UPDATE SET value = EXCLUDED.value, note = EXCLUDED.note, rated_at = EXCLUDED.rated_at
+		 RETURNING id, user_id, value, note, rated_at, rated_on`,
+		userID, value, note, ratedAt, ratedOn)
+	rt, err := scanRating(row)
+	if err != nil {
+		return nil, err
+	}
+	return rt, nil
+}
+
+// ListRatings — оценки пользователя, свежие первыми.
+func (s *Store) ListRatings(ctx context.Context, userID int64, limit int) ([]model.Rating, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, user_id, value, note, rated_at, rated_on
+		 FROM ratings WHERE user_id = $1
+		 ORDER BY rated_at DESC
+		 LIMIT $2`, userID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.Rating, 0, limit)
+	for rows.Next() {
+		var rt model.Rating
+		var ratedOn time.Time
+		if err := rows.Scan(&rt.ID, &rt.UserID, &rt.Value, &rt.Note, &rt.RatedAt, &ratedOn); err != nil {
+			return nil, err
+		}
+		rt.RatedOn = ratedOn.Format("2006-01-02")
+		out = append(out, rt)
+	}
+	return out, rows.Err()
+}
+
+// TrainSample — оценка + ближайший снапшот условий (обучающая пара).
+type TrainSample struct {
+	Value   int
+	Payload []byte // JSON Conditions
+}
+
+// TrainingSamples — все обучающие пары пользователя: каждая оценка
+// соединяется с ближайшим (±24 ч) снапшотом условий из observations.
+func (s *Store) TrainingSamples(ctx context.Context, userID int64) ([]TrainSample, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT r.value, obs.payload
+		 FROM ratings r
+		 JOIN LATERAL (
+		     SELECT o.payload
+		     FROM observations o
+		     WHERE o.user_id = r.user_id
+		       AND o.observed_at BETWEEN r.rated_at - interval '24 hours'
+		                              AND r.rated_at + interval '24 hours'
+		     ORDER BY abs(extract(epoch FROM (o.observed_at - r.rated_at)))
+		     LIMIT 1
+		 ) obs ON true
+		 WHERE r.user_id = $1
+		 ORDER BY r.rated_at`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]TrainSample, 0, 8)
+	for rows.Next() {
+		var smp TrainSample
+		if err := rows.Scan(&smp.Value, &smp.Payload); err != nil {
+			return nil, err
+		}
+		out = append(out, smp)
+	}
+	return out, rows.Err()
+}

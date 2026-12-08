@@ -1,0 +1,107 @@
+package wellbeing
+
+import (
+	"math"
+	"testing"
+)
+
+func TestPredictNoSamples(t *testing.T) {
+	x := scaleFeatures(80, 20, 1013, 0, 10, 3, 12, 30, 10, 0, 1)
+	p, m := Predict(nil, x, 80)
+	if p.Method != "index_only" {
+		t.Fatalf("method = %s, want index_only", p.Method)
+	}
+	if p.Value != 80 {
+		t.Fatalf("value = %v, want 80", p.Value)
+	}
+	if p.Confidence != "very_low" {
+		t.Fatalf("confidence = %s", p.Confidence)
+	}
+	if m.Samples != 0 {
+		t.Fatalf("samples = %d", m.Samples)
+	}
+}
+
+func TestPredictIndexShift(t *testing.T) {
+	// две оценки: средняя 57.5 при среднем индексе 65
+	samples := []TrainSample{
+		{X: scaleFeatures(70, 5, 1005, 0, 5, 1, 8, 40, 15, 0, 2), Y: 60},
+		{X: scaleFeatures(60, 0, 1010, 1, 8, 1, 8, 55, 20, 0, 3), Y: 55},
+	}
+	// завтра индекс 80 → сдвиг +15 от среднего → 72.5
+	x := scaleFeatures(80, 20, 1013, 0, 10, 3, 12, 25, 8, 0, 1)
+	p, m := Predict(samples, x, 80)
+	if p.Method != "index_shift" {
+		t.Fatalf("method = %s, want index_shift", p.Method)
+	}
+	if math.Abs(p.Value-72.5) > 0.01 {
+		t.Fatalf("value = %v, want 72.5", p.Value)
+	}
+	if m.MeanRating != 57.5 {
+		t.Fatalf("mean_rating = %v, want 57.5", m.MeanRating)
+	}
+	if p.RangeLow < 0 || p.RangeHigh > 100 {
+		t.Fatalf("range out of bounds: [%v, %v]", p.RangeLow, p.RangeHigh)
+	}
+}
+
+func TestPredictRidgeLinear(t *testing.T) {
+	// самочувствие линейно по индексу дня: y = 20 + 0.7*idx, прочее константа
+	var samples []TrainSample
+	for i := 0; i < 30; i++ {
+		idx := 30.0 + float64(i)*2 // 30..88
+		y := 20 + idx*0.7
+		samples = append(samples, TrainSample{
+			X: scaleFeatures(idx, 15, 1013, 0, 10, 3, 12, 25, 8, 0, 1),
+			Y: y,
+		})
+	}
+	x := scaleFeatures(70, 15, 1013, 0, 10, 3, 12, 25, 8, 0, 1)
+	p, m := Predict(samples, x, 70)
+	if p.Method != "ridge_regression" {
+		t.Fatalf("method = %s, want ridge_regression", p.Method)
+	}
+	want := 20 + 70*0.7 // 69
+	if math.Abs(p.Value-want) > 1.0 {
+		t.Fatalf("value = %v, want ~%v", p.Value, want)
+	}
+	if m.R2 < 0.99 {
+		t.Fatalf("r2 = %v, want >= 0.99", m.R2)
+	}
+	if p.Confidence != "high" {
+		t.Fatalf("confidence = %s, want high (30 samples, r2>=0.25)", p.Confidence)
+	}
+	if m.Weights == nil || m.Weights["day_index"] <= 0 {
+		t.Fatalf("weights[day_index] must be positive, got %v", m.Weights)
+	}
+}
+
+func TestCoreIndexPerfectDay(t *testing.T) {
+	// комфортный день без штрафов
+	idx := coreIndex(coreVals{
+		pressureMSL: 1013, tempMean: 20, humidity: 50, wind: 5,
+		uv: 3, daylightH: 12, eaqi: 15, pm25: 5, kp: 1,
+	})
+	if idx.Score != 100 {
+		t.Fatalf("score = %v, want 100 (factors: %+v)", idx.Score, idx.Factors)
+	}
+}
+
+func TestCoreIndexPenalties(t *testing.T) {
+	idx := coreIndex(coreVals{
+		pressureMSL: 990, trendAbs: 6, tempMean: -15, humidity: 95,
+		wind: 40, uv: 9, daylightH: 6, eaqi: 90, pm25: 60,
+		pollen: 200, kp: 7, xrayBall: 5, quakes: 3,
+	})
+	if idx.Score >= 30 {
+		t.Fatalf("score = %v, want very low", idx.Score)
+	}
+	if len(idx.Factors) == 0 {
+		t.Fatal("factors must not be empty for a bad day")
+	}
+	for _, f := range idx.Factors {
+		if f.Delta >= 0 {
+			t.Fatalf("factor %s delta must be negative, got %v", f.Name, f.Delta)
+		}
+	}
+}

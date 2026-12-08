@@ -1,0 +1,157 @@
+// Package wellbeing — индекс качества дня и предсказание самочувствия.
+//
+// Индекс качества дня (0-100) — объяснимая эвристика над природными условиями:
+// стартуем от 100 и вычитаем штрафы за каждый фактор, влияющий на
+// самочувствие (перепады давления, жару/холод, AQI, пыльцу, геомагнитику,
+// короткий световой день и т.д.). Каждый штраф виден в Factors.
+package wellbeing
+
+import (
+	"math"
+
+	"psp/internal/model"
+)
+
+// coreVals — общий набор значений для расчёта индекса.
+// Заполняется из текущих условий (Conditions) или из прогноза (ForecastDay).
+// Нулевое значение поля означает «неизвестно» — вклад фактора просто 0.
+type coreVals struct {
+	pressureMSL float64 // среднее давление дня, гПа
+	trendAbs    float64 // |перепад давления| за окно, гПа
+	tempMean    float64 // средняя температура дня, °C
+	humidity    float64 // %, 0 = неизвестно
+	wind        float64 // км/ч
+	precip      float64 // мм
+	uv          float64
+	daylightH   float64 // длина светового дня, ч
+	eaqi        float64 // европейский AQI
+	pm25        float64 // мкг/м³
+	pollen      float64 // сумма зёрен/м³ по всем типам
+	kp          float64 // эффективный планетарный Kp
+	xrayBall    int     // балл рентгена Солнца по ИПГ (1-5)
+	quakes      int     // землетрясения с M ≥ 4 рядом с точкой
+}
+
+// coreIndex — единый алгоритм скоринга: 100 минус штрафы, каждый с потолком.
+func coreIndex(v coreVals) *model.DayIndex {
+	score := 100.0
+	var factors []model.IndexFactor
+	pen := func(name string, p, cap float64) {
+		if p <= 0 {
+			return
+		}
+		if p > cap {
+			p = cap
+		}
+		score -= p
+		factors = append(factors, model.IndexFactor{Name: name, Delta: -math.Round(p*10) / 10})
+	}
+
+	dev := math.Abs(v.pressureMSL - 1013)
+	pen("pressure_deviation", (dev-8)*0.5, 15)       // заметное отклонение от нормы
+	pen("pressure_trend", (v.trendAbs-1.5)*4, 12)    // резкий перепад за часы (метеопатический триггер)
+	pen("cold", (-5-v.tempMean)*0.8, 20)              // сильный мороз
+	pen("heat", (v.tempMean-30)*0.8, 20)              // сильная жара
+	if v.humidity > 0 {
+		if v.humidity < 30 {
+			pen("dry_air", (30-v.humidity)*0.25, 5)
+		} else if v.humidity > 70 {
+			pen("humid_air", (v.humidity-70)*0.25, 5)
+		}
+	}
+	pen("wind", (v.wind-25)*0.25, 10)
+	pen("uv", (v.uv-7)*2, 8)
+	pen("short_daylight", 8-v.daylightH, 10) // сезонная нехватка света
+	pen("precipitation", v.precip*1.2, 6)
+	pen("air_quality", (v.eaqi-20)*0.25, 20)
+	pen("pm2_5", (v.pm25-35)*0.2, 10)
+	pen("pollen", (v.pollen-30)/8, 15)
+	pen("geomagnetic_kp", (v.kp-3)*3, 12) // геомагнитная буря
+	if v.xrayBall >= 4 {
+		pen("solar_xray", 4, 4) // вспышка высокого класса
+	}
+	pen("seismic", float64(v.quakes)*3, 9)
+
+	if score < 0 {
+		score = 0
+	}
+	if score > 100 {
+		score = 100
+	}
+	if factors == nil {
+		factors = []model.IndexFactor{}
+	}
+	return &model.DayIndex{Score: math.Round(score*10) / 10, Factors: factors}
+}
+
+// DayQualityIndex — индекс качества дня из текущих условий.
+// Независим от полноты ответа: отсутствующий блок просто не даёт штрафов.
+func DayQualityIndex(c *model.Conditions) *model.DayIndex {
+	if c == nil {
+		return nil
+	}
+	v := coreVals{}
+	if c.Weather != nil {
+		w := c.Weather
+		v.pressureMSL = w.PressureMSL
+		v.trendAbs = math.Abs(w.PressureTrend3h)
+		v.tempMean = w.Temperature
+		if w.TempMax != 0 || w.TempMin != 0 {
+			v.tempMean = (w.TempMax + w.TempMin) / 2
+		}
+		v.humidity = w.Humidity
+		v.wind = w.WindSpeed
+		v.precip = w.Precipitation
+		v.uv = w.UVIndex
+		v.daylightH = w.DaylightSeconds / 3600
+	}
+	if c.AirQuality != nil {
+		v.eaqi = c.AirQuality.EuropeanAQI
+		v.pm25 = c.AirQuality.PM25
+		for _, p := range c.AirQuality.Pollen {
+			v.pollen += p
+		}
+	}
+	if c.SpaceWeather != nil {
+		if c.SpaceWeather.IPG != nil {
+			v.kp = float64(c.SpaceWeather.IPG.Magnetic.Kp)
+			v.xrayBall = c.SpaceWeather.IPG.Xray.Ball
+		}
+		if c.SpaceWeather.KpLatest != nil && c.SpaceWeather.KpLatest.Kp > v.kp {
+			v.kp = c.SpaceWeather.KpLatest.Kp
+		}
+	}
+	if c.Seismic != nil {
+		for _, e := range c.Seismic.Events {
+			if e.Magnitude >= 4 {
+				v.quakes++
+			}
+		}
+	}
+	return coreIndex(v)
+}
+
+// ForecastDayIndex — индекс качества дня для завтрашнего прогноза.
+// Прогноз не знает влажность/облачность/рентген — их вклад 0.
+func ForecastDayIndex(f *model.ForecastDay) *model.DayIndex {
+	if f == nil {
+		return nil
+	}
+	v := coreVals{kp: f.KpAssumed}
+	if f.ForecastWeather != nil {
+		w := f.ForecastWeather
+		v.pressureMSL = (w.PressureMaxMSL + w.PressureMinMSL) / 2
+		v.trendAbs = (w.PressureMaxMSL - w.PressureMinMSL) * 0.5 // внутрисуточная изменчивость
+		v.tempMean = (w.TempMax + w.TempMin) / 2
+		v.precip = w.PrecipSum
+		v.wind = w.WindMax
+		v.uv = w.UVMax
+		v.daylightH = w.DaylightSeconds / 3600
+	}
+	if f.AQForecast != nil {
+		v.eaqi = f.AQForecast.EAQI
+		v.pm25 = f.AQForecast.PM25
+		v.pollen = f.AQForecast.PollenSum
+	}
+	return coreIndex(v)
+}

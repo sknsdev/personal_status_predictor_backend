@@ -9,6 +9,7 @@ import (
 	"psp/internal/cache"
 	"psp/internal/config"
 	"psp/internal/model"
+	"psp/internal/wellbeing"
 )
 
 // Aggregator — конкурентный сбор природных условий для точки.
@@ -19,6 +20,7 @@ type Aggregator struct {
 
 	weatherCache *cache.TTL[*model.Weather]
 	aqCache      *cache.TTL[*model.AirQuality]
+	forecastCache *cache.TTL[*model.ForecastDay]
 	ipgCache     *cache.TTL[*model.IPGStatus]
 	kpCache      *cache.TTL[*model.KpIndex]
 	quakeCache   *cache.TTL[[]Quake]
@@ -33,6 +35,7 @@ func NewAggregator(cfg config.Config) *Aggregator {
 		client:          NewClient(cfg.HTTPTimeout),
 		weatherCache:    cache.New[*model.Weather](cfg.WeatherTTL),
 		aqCache:         cache.New[*model.AirQuality](cfg.AQTTL),
+		forecastCache:   cache.New[*model.ForecastDay](cfg.ForecastTTL),
 		ipgCache:        cache.New[*model.IPGStatus](cfg.GlobalTTL),
 		kpCache:         cache.New[*model.KpIndex](cfg.GlobalTTL),
 		quakeCache:      cache.New[[]Quake](cfg.GlobalTTL),
@@ -127,7 +130,41 @@ func (a *Aggregator) Conditions(ctx context.Context, lat, lon float64) *model.Co
 	if len(conds.Errors) == 0 {
 		conds.Errors = nil
 	}
+	conds.DayIndex = wellbeing.DayQualityIndex(conds)
 	return conds
+}
+
+// Forecast — сводка условий на завтра для точки (кэш по ячейке сетки).
+// Погодный прогноз обязателен; отказ качества воздуха не ломает прогноз.
+// Kp на завтра — персистентность текущего значения (лучшей оценки нет).
+func (a *Aggregator) Forecast(ctx context.Context, lat, lon float64) (*model.ForecastDay, error) {
+	key := a.gridKey(lat, lon)
+	return a.forecastCache.GetOrFetch(ctx, key, func(ctx context.Context) (*model.ForecastDay, error) {
+		var (
+			wg        sync.WaitGroup
+			wf        *model.ForecastWeather
+			aqf       *model.AQForecast
+			errW      error
+			errA      error
+		)
+		wg.Add(2)
+		go func() { defer wg.Done(); wf, errW = a.client.FetchWeatherForecast(ctx, lat, lon) }()
+		go func() { defer wg.Done(); aqf, errA = a.client.FetchAQForecast(ctx, lat, lon) }()
+		wg.Wait()
+		if errW != nil {
+			return nil, errW
+		}
+		f := &model.ForecastDay{ForecastWeather: wf, AQForecast: aqf}
+		if errA != nil {
+			// воздух недоступен — прогноз без него, вклад фактора 0
+			_ = errA
+		}
+		if kp, kerr := a.kpCache.GetOrFetch(ctx, "kp", a.client.FetchKp); kerr == nil && kp != nil {
+			f.KpAssumed = kp.Kp
+		}
+		f.DayIndex = wellbeing.ForecastDayIndex(f)
+		return f, nil
+	})
 }
 
 // WarmGlobal — прогрев глобальных кэшей (геомагнитика, сейсмика) при старте.
