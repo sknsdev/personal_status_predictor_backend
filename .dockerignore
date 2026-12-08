@@ -1,0 +1,10 @@
+.git
+.env
+bin/
+*.exe
+*.test
+*.out
+.idea
+.vscode
+astrology_sources.md
+natural_conditions_sources.md
