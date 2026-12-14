@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -295,16 +296,94 @@ func (s *Store) History(ctx context.Context, userID int64, from, to time.Time, l
 	return out, rows.Err()
 }
 
+// ObservationsRange — снапшоты пользователя в полуоткрытом UTC-окне
+// [from, to): нулевая граница не ограничивает. Снапшот ровно на границе
+// попадает только в следующий день — локальное окно дня переводится в UTC
+// вызывающим (таймзона — его дело). Порядок по времени.
+func (s *Store) ObservationsRange(ctx context.Context, userID int64, from, to time.Time) ([]Observation, error) {
+	q := `SELECT id, observed_at, latitude, longitude, payload
+		 FROM observations WHERE user_id = $1`
+	args := []any{userID}
+	if !from.IsZero() {
+		args = append(args, from)
+		q += fmt.Sprintf(` AND observed_at >= $%d`, len(args))
+	}
+	if !to.IsZero() {
+		args = append(args, to)
+		q += fmt.Sprintf(` AND observed_at < $%d`, len(args))
+	}
+	q += ` ORDER BY observed_at`
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Observation
+	for rows.Next() {
+		var o Observation
+		if err := rows.Scan(&o.ID, &o.ObservedAt, &o.Latitude, &o.Longitude, &o.Payload); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// MaxObservedAt — время самого свежего снапшота (водяной знак rollup).
+// Пустая история — нулевое время.
+func (s *Store) MaxObservedAt(ctx context.Context) (time.Time, error) {
+	var t *time.Time
+	err := s.pool.QueryRow(ctx,
+		`SELECT max(observed_at) FROM observations`).Scan(&t)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if t == nil {
+		return time.Time{}, nil
+	}
+	return *t, nil
+}
+
+// UsersWithObservations — пользователи со снапшотами не старше since
+// (нулевое since — все, у кого есть снапшоты вообще). Для rollup-прохода.
+func (s *Store) UsersWithObservations(ctx context.Context, since time.Time) ([]int64, error) {
+	q := `SELECT DISTINCT user_id FROM observations`
+	var args []any
+	if !since.IsZero() {
+		args = append(args, since)
+		q += ` WHERE observed_at >= $1`
+	}
+	q += ` ORDER BY user_id`
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]int64, 0, 8)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // ---- самооценки самочувствия ----
 
 func scanRating(row pgx.Row) (*model.Rating, error) {
 	var rt model.Rating
 	var ratedOn time.Time
-	err := row.Scan(&rt.ID, &rt.UserID, &rt.Value, &rt.Note, &rt.RatedAt, &ratedOn)
+	var ratedFor *time.Time
+	err := row.Scan(&rt.ID, &rt.UserID, &rt.Value, &rt.Note, &rt.RatedAt, &ratedOn, &ratedFor)
 	if err != nil {
 		return nil, err
 	}
 	rt.RatedOn = ratedOn.Format("2006-01-02")
+	if ratedFor != nil {
+		rt.RatedFor = ratedFor.Format("2006-01-02")
+	}
 	return &rt, nil
 }
 
@@ -328,16 +407,23 @@ func dayInLocation(t time.Time, tz string) string {
 }
 
 // UpsertRating — оценка самочувствия за местный день: повторная за тот же
-// день перезаписывает предыдущую (UNIQUE(user_id, rated_on)).
-func (s *Store) UpsertRating(ctx context.Context, userID int64, value int, note string, ratedAt time.Time, tz string) (*model.Rating, error) {
+// день подачи перезаписывает предыдущую (UNIQUE(user_id, rated_on) не меняется).
+// ratedFor — день, к КОТОРОМУ относится оценка (утренний бот оценивает
+// «за вчера», миграция 006 бэкфиллит его из rated_on); пусто — день rated_at.
+// Дни считаются в таймзоне пользователя.
+func (s *Store) UpsertRating(ctx context.Context, userID int64, value int, note string, ratedAt time.Time, ratedFor, tz string) (*model.Rating, error) {
 	ratedOn := dayInLocation(ratedAt, tz)
+	if ratedFor == "" {
+		ratedFor = ratedOn
+	}
 	row := s.pool.QueryRow(ctx,
-		`INSERT INTO ratings (user_id, value, note, rated_at, rated_on)
-		 VALUES ($1, $2, $3, $4, $5)
+		`INSERT INTO ratings (user_id, value, note, rated_at, rated_on, rated_for)
+		 VALUES ($1, $2, $3, $4, $5, $6)
 		 ON CONFLICT (user_id, rated_on)
-		 DO UPDATE SET value = EXCLUDED.value, note = EXCLUDED.note, rated_at = EXCLUDED.rated_at
-		 RETURNING id, user_id, value, note, rated_at, rated_on`,
-		userID, value, note, ratedAt, ratedOn)
+		 DO UPDATE SET value = EXCLUDED.value, note = EXCLUDED.note,
+		               rated_at = EXCLUDED.rated_at, rated_for = EXCLUDED.rated_for
+		 RETURNING id, user_id, value, note, rated_at, rated_on, rated_for`,
+		userID, value, note, ratedAt, ratedOn, ratedFor)
 	rt, err := scanRating(row)
 	if err != nil {
 		return nil, err
@@ -348,7 +434,7 @@ func (s *Store) UpsertRating(ctx context.Context, userID int64, value int, note 
 // ListRatings — оценки пользователя, свежие первыми.
 func (s *Store) ListRatings(ctx context.Context, userID int64, limit int) ([]model.Rating, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, user_id, value, note, rated_at, rated_on
+		`SELECT id, user_id, value, note, rated_at, rated_on, rated_for
 		 FROM ratings WHERE user_id = $1
 		 ORDER BY rated_at DESC
 		 LIMIT $2`, userID, limit)
@@ -360,11 +446,158 @@ func (s *Store) ListRatings(ctx context.Context, userID int64, limit int) ([]mod
 	for rows.Next() {
 		var rt model.Rating
 		var ratedOn time.Time
-		if err := rows.Scan(&rt.ID, &rt.UserID, &rt.Value, &rt.Note, &rt.RatedAt, &ratedOn); err != nil {
+		var ratedFor *time.Time
+		if err := rows.Scan(&rt.ID, &rt.UserID, &rt.Value, &rt.Note, &rt.RatedAt, &ratedOn, &ratedFor); err != nil {
 			return nil, err
 		}
 		rt.RatedOn = ratedOn.Format("2006-01-02")
+		if ratedFor != nil {
+			rt.RatedFor = ratedFor.Format("2006-01-02")
+		}
 		out = append(out, rt)
+	}
+	return out, rows.Err()
+}
+
+// ---- дневные rollup-агрегаты (day_conditions) ----
+
+// DayRollup — агрегат условий одного локального дня пользователя.
+// Нулевой агрегат = «блока нет ни в одном снапшоте дня» — та же конвенция
+// «неизвестно», что в coreVals wellbeing. DayIndex — округлённый индекс
+// качества дня, nil — не посчитан (полезных снапшотов не было).
+type DayRollup struct {
+	UserID   int64
+	LocalDay string // YYYY-MM-DD в таймзоне пользователя
+	NObs     int    // снапшотов дня
+
+	TempMean, TempMin, TempMax             float64
+	PressureMean, PressureMin, PressureMax float64
+	HumidityMean                           float64
+	UVMax, WindMax                         float64
+	PrecipSum                              float64
+	EAQIMean, PM25Mean                     float64
+	PollenMax, KpMax, DaylightH            float64
+	DayIndex                               *int
+}
+
+// ResidualRow — обучающая пара «дневные условия → оценка за этот день»:
+// оценка соединена с агрегатом своего rated_for, а не с ближайшим снапшотом.
+type ResidualRow struct {
+	Rollup DayRollup
+	Value  int
+}
+
+// dayRollupCols — стабильный список колонок day_conditions для всех чтений.
+// COALESCE: NULL-агрегат читается как 0 («неизвестно»); local_day без каста —
+// DATE (OID 1082) сканируется pgx в time.Time, а ::text — нет.
+const dayRollupCols = `user_id, local_day, n_obs,
+	COALESCE(temp_mean,0), COALESCE(temp_min,0), COALESCE(temp_max,0),
+	COALESCE(pressure_mean,0), COALESCE(pressure_min,0), COALESCE(pressure_max,0),
+	COALESCE(humidity_mean,0), COALESCE(uv_max,0), COALESCE(wind_max,0),
+	COALESCE(precip_sum,0), COALESCE(eaqi_mean,0), COALESCE(pm25_mean,0),
+	COALESCE(pollen_max,0), COALESCE(kp_max,0), COALESCE(daylight_h,0),
+	day_index`
+
+// dayRollupScanDest — приёмники для dayRollupCols: день читается как time.Time.
+func dayRollupScanDest(r *DayRollup, day *time.Time) []any {
+	return []any{&r.UserID, day, &r.NObs,
+		&r.TempMean, &r.TempMin, &r.TempMax,
+		&r.PressureMean, &r.PressureMin, &r.PressureMax,
+		&r.HumidityMean, &r.UVMax, &r.WindMax,
+		&r.PrecipSum, &r.EAQIMean, &r.PM25Mean,
+		&r.PollenMax, &r.KpMax, &r.DaylightH,
+		&r.DayIndex}
+}
+
+// UpsertDayRollup — идемпотентная запись дневного агрегата: повторная
+// запись того же дня перезаписывает все агрегаты (последний write wins).
+func (s *Store) UpsertDayRollup(ctx context.Context, r DayRollup) error {
+	_, err := s.pool.Exec(ctx,
+		`INSERT INTO day_conditions (user_id, local_day, n_obs,
+			temp_mean, temp_min, temp_max,
+			pressure_mean, pressure_min, pressure_max,
+			humidity_mean, uv_max, wind_max,
+			precip_sum, eaqi_mean, pm25_mean,
+			pollen_max, kp_max, daylight_h, day_index)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+		 ON CONFLICT (user_id, local_day) DO UPDATE SET
+		   n_obs = EXCLUDED.n_obs,
+		   temp_mean = EXCLUDED.temp_mean, temp_min = EXCLUDED.temp_min, temp_max = EXCLUDED.temp_max,
+		   pressure_mean = EXCLUDED.pressure_mean, pressure_min = EXCLUDED.pressure_min, pressure_max = EXCLUDED.pressure_max,
+		   humidity_mean = EXCLUDED.humidity_mean, uv_max = EXCLUDED.uv_max, wind_max = EXCLUDED.wind_max,
+		   precip_sum = EXCLUDED.precip_sum, eaqi_mean = EXCLUDED.eaqi_mean, pm25_mean = EXCLUDED.pm25_mean,
+		   pollen_max = EXCLUDED.pollen_max, kp_max = EXCLUDED.kp_max, daylight_h = EXCLUDED.daylight_h,
+		   day_index = EXCLUDED.day_index`,
+		r.UserID, r.LocalDay, r.NObs,
+		r.TempMean, r.TempMin, r.TempMax,
+		r.PressureMean, r.PressureMin, r.PressureMax,
+		r.HumidityMean, r.UVMax, r.WindMax,
+		r.PrecipSum, r.EAQIMean, r.PM25Mean,
+		r.PollenMax, r.KpMax, r.DaylightH, r.DayIndex)
+	return err
+}
+
+// DayRollups — дни пользователя с local_day >= since ("YYYY-MM-DD";
+// пусто — вся история), по возрастанию дней. Долговременные персональные
+// нормы: retention observations эту таблицу не трогает.
+func (s *Store) DayRollups(ctx context.Context, userID int64, since string) ([]DayRollup, error) {
+	q := `SELECT ` + dayRollupCols + `
+		 FROM day_conditions WHERE user_id = $1`
+	args := []any{userID}
+	if since != "" {
+		args = append(args, since)
+		q += fmt.Sprintf(` AND local_day >= $%d`, len(args))
+	}
+	q += ` ORDER BY local_day`
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]DayRollup, 0, 16)
+	for rows.Next() {
+		var r DayRollup
+		var day time.Time
+		if err := rows.Scan(dayRollupScanDest(&r, &day)...); err != nil {
+			return nil, err
+		}
+		r.LocalDay = day.Format("2006-01-02")
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// TrainingResiduals — обучающие пары «дневные условия → оценка за этот
+// день»: каждая оценка соединяется с rollup-агрегатом своего rated_for.
+// Гейт n_obs >= 4 — дни с малым числом снапшотов не учатся: агрегат
+// по одному-двум снапшотам слишком шумный.
+func (s *Store) TrainingResiduals(ctx context.Context, userID int64) ([]ResidualRow, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT d.user_id, d.local_day, d.n_obs,
+		 COALESCE(d.temp_mean,0), COALESCE(d.temp_min,0), COALESCE(d.temp_max,0),
+		 COALESCE(d.pressure_mean,0), COALESCE(d.pressure_min,0), COALESCE(d.pressure_max,0),
+		 COALESCE(d.humidity_mean,0), COALESCE(d.uv_max,0), COALESCE(d.wind_max,0),
+		 COALESCE(d.precip_sum,0), COALESCE(d.eaqi_mean,0), COALESCE(d.pm25_mean,0),
+		 COALESCE(d.pollen_max,0), COALESCE(d.kp_max,0), COALESCE(d.daylight_h,0),
+		 d.day_index, r.value
+		 FROM ratings r
+		 JOIN day_conditions d ON d.user_id = r.user_id AND d.local_day = r.rated_for
+		 WHERE r.user_id = $1 AND d.n_obs >= 4
+		 ORDER BY d.local_day`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ResidualRow, 0, 8)
+	for rows.Next() {
+		var res ResidualRow
+		var day time.Time
+		dest := append(dayRollupScanDest(&res.Rollup, &day), &res.Value)
+		if err := rows.Scan(dest...); err != nil {
+			return nil, err
+		}
+		res.Rollup.LocalDay = day.Format("2006-01-02")
+		out = append(out, res)
 	}
 	return out, rows.Err()
 }

@@ -6,9 +6,11 @@ import (
 	"time"
 )
 
-// postRating — самооценка самочувствия 0-100 (одна на МЕСТНЫЙ день, upsert).
-// День считается в таймзоне пользователя: вечер в Токио и утро в Нью-Йорке —
-// разные дни, даже когда UTC-дата совпадает.
+// postRating — самооценка самочувствия 0-100 (одна на МЕСТНЫЙ день подачи,
+// upsert). День считается в таймзоне пользователя: вечер в Токио и утро
+// в Нью-Йорке — разные дни, даже когда UTC-дата совпадает.
+// rated_for — опциональный день, к которому ОТНОСИТСЯ оценка (сегодня или
+// вчера по местному календарю): утренний бот оценивает «за вчера».
 func (s *Server) postRating(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -20,9 +22,10 @@ func (s *Server) postRating(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Value   int    `json:"value"`
-		Note    string `json:"note"`
-		RatedAt string `json:"rated_at"` // RFC3339, опционально — день задним числом
+		Value    int    `json:"value"`
+		Note     string `json:"note"`
+		RatedAt  string `json:"rated_at"`  // RFC3339, опционально — момент подачи задним числом
+		RatedFor string `json:"rated_for"` // YYYY-MM-DD, опционально — день, к которому относится оценка
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		s.failUser(w, r, u, http.StatusBadRequest, "invalid_json")
@@ -41,7 +44,13 @@ func (s *Server) postRating(w http.ResponseWriter, r *http.Request) {
 		}
 		ratedAt = t
 	}
-	rt, err := s.store.UpsertRating(r.Context(), id, req.Value, req.Note, ratedAt, u.Timezone)
+
+	ratedFor, ok := ratedForDay(req.RatedFor, userLocation(u.Timezone), time.Now())
+	if !ok {
+		s.failUser(w, r, u, http.StatusBadRequest, "rated_for_invalid")
+		return
+	}
+	rt, err := s.store.UpsertRating(r.Context(), id, req.Value, req.Note, ratedAt, ratedFor, u.Timezone)
 	if err != nil {
 		s.failUser(w, r, u, http.StatusInternalServerError, "internal")
 		return
@@ -80,4 +89,26 @@ func (s *Server) listRatings(w http.ResponseWriter, r *http.Request) {
 		"count":   len(items),
 		"items":   items,
 	})
+}
+
+// ratedForDay — валидация rated_for из запроса: YYYY-MM-DD, не позже
+// местного сегодня и не старше вчерашнего дня. Пустая строка допустима —
+// оценка «за сегодня» (store посчитает rated_for = день rated_at).
+func ratedForDay(v string, loc *time.Location, now time.Time) (string, bool) {
+	if v == "" {
+		return "", true
+	}
+	forDay, err := time.Parse("2006-01-02", v)
+	if err != nil {
+		return "", false
+	}
+	// сравниваем календарные дни, а не мгновения: полночь дня в зоне
+	// пользователя и полночь разобранной даты — одна система координат
+	local := now.In(loc)
+	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
+	forDay = time.Date(forDay.Year(), forDay.Month(), forDay.Day(), 0, 0, 0, 0, loc)
+	if forDay.Before(today.AddDate(0, 0, -1)) || forDay.After(today) {
+		return "", false
+	}
+	return v, true
 }

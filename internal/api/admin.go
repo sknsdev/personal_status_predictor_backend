@@ -274,7 +274,7 @@ func (s *Server) adminUserConditions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conds := s.agg.Conditions(r.Context(), u.Latitude, u.Longitude)
-	s.attachPersonal(u, conds)
+	s.attachPersonal(r.Context(), u, conds)
 	writeJSON(w, http.StatusOK, conds)
 }
 

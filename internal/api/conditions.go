@@ -54,22 +54,45 @@ func (s *Server) maybeSnapshot(ctx context.Context, userID int64, lat, lon float
 	}
 }
 
-// attachPersonal — персональный блок индекса дня для пользователя с датой
-// рождения. Ошибки не ломают ответ: битая дата или отсутствие астро-данных —
-// блок просто опускается.
-func (s *Server) attachPersonal(u *model.User, conds *model.Conditions) {
-	if u == nil || u.BirthDate == nil || conds.Astro == nil {
+// attachPersonal — персональный блок индекса дня: астро-дельта (при
+// наличии даты рождения) + личная ML-поправка (остаточная регрессия на
+// отклонениях от персональных норм — без даты рождения тоже работает).
+// Ошибки не ломают ответ: битая дата или отсутствие астро-данных —
+// соответствующее слагаемое просто опускается.
+func (s *Server) attachPersonal(ctx context.Context, u *model.User, conds *model.Conditions) {
+	if u == nil {
 		return
 	}
 	var dayIndex float64
 	if conds.DayIndex != nil {
 		dayIndex = conds.DayIndex.Score
 	}
-	p, err := astro.PersonalFor(*u.BirthDate, dayIndex, conds.Astro)
-	if err != nil {
-		return
+	var p *model.Personal
+	if u.BirthDate != nil && conds.Astro != nil {
+		if ap, err := astro.PersonalFor(*u.BirthDate, dayIndex, conds.Astro); err == nil {
+			p = ap
+		}
 	}
+
+	// личная ML-поправка: индивидуальная чувствительность к отклонениям
+	ml := s.mlFor(ctx, u)
+	if p == nil && (ml == nil || ml.N == 0) {
+		return // ни астро, ни личных данных — блока нет
+	}
+	if p == nil {
+		p = &model.Personal{}
+	}
+	applyML(p, dayIndex, ml, wellbeing.NormFeatures(wellbeing.AggFromConditions(conds), mlNorms(ml)))
 	conds.Personal = p
+}
+
+// mlNorms — NormSet модели (нулевая для nil-модели — фичи не критичны,
+// Adjust всё равно даст 0 при Trust=0).
+func mlNorms(m *wellbeing.ResidualModel) wellbeing.NormSet {
+	if m == nil {
+		return wellbeing.NormSet{}
+	}
+	return m.Norms
 }
 
 // conditions — все природные условия по user_id (геолокация из БД)
@@ -80,7 +103,7 @@ func (s *Server) conditions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conds := s.agg.Conditions(r.Context(), lat, lon)
-	s.attachPersonal(u, conds)
+	s.attachPersonal(r.Context(), u, conds)
 	if u != nil {
 		s.maybeSnapshot(r.Context(), u.ID, lat, lon, conds)
 	}
@@ -95,7 +118,7 @@ func (s *Server) dayIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conds := s.agg.Conditions(r.Context(), lat, lon)
-	s.attachPersonal(u, conds)
+	s.attachPersonal(r.Context(), u, conds)
 	if u != nil {
 		s.maybeSnapshot(r.Context(), u.ID, lat, lon, conds)
 	}
@@ -164,11 +187,37 @@ func (s *Server) forecastCore(ctx context.Context, u *model.User) (map[string]an
 	tomorrowIndex := f.DayIndex.Score
 	pred, info := wellbeing.Predict(samples, wellbeing.FeaturesFromForecast(f), tomorrowIndex)
 
-	return map[string]any{
+	resp := map[string]any{
 		"user_id":      u.ID,
 		"generated_at": time.Now().UTC(),
 		"prediction":   pred,
 		"model":        info,
 		"tomorrow":     f,
-	}, nil
+	}
+
+	// персональный прогноз на завтра: астро-дельта + ML-поправка
+	// к нормам (те же модели, что и в live personal-блоке).
+	if p := s.forecastPersonal(ctx, u, f, tomorrowIndex); p != nil {
+		resp["personal"] = p
+	}
+	return resp, nil
+}
+
+// forecastPersonal — персональный блок для прогноза на завтра.
+func (s *Server) forecastPersonal(ctx context.Context, u *model.User, f *model.ForecastDay, tomorrowIndex float64) *model.Personal {
+	var p *model.Personal
+	if u.BirthDate != nil && f.Astro != nil {
+		if ap, err := astro.PersonalFor(*u.BirthDate, tomorrowIndex, f.Astro); err == nil {
+			p = ap
+		}
+	}
+	ml := s.mlFor(ctx, u)
+	if p == nil && (ml == nil || ml.N == 0) {
+		return nil
+	}
+	if p == nil {
+		p = &model.Personal{}
+	}
+	applyML(p, tomorrowIndex, ml, wellbeing.NormFeatures(wellbeing.AggFromForecastDay(f), mlNorms(ml)))
+	return p
 }

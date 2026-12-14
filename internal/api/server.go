@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"sync"
 	"time"
 
 	"psp/internal/config"
@@ -20,6 +21,17 @@ type Server struct {
 	store *store.Store
 	agg   *source.Aggregator
 	cfg   config.Config
+
+	// rollupMark — водяной знак дневного rollup: снапшоты старше уже
+	// свернуты в day_conditions. Нулевое значение = истории ещё нет,
+	// первый проход делает backfill всего (см. rollup.go).
+	rollupMu   sync.Mutex
+	rollupMark time.Time
+
+	// mlCache — личные остаточные модели по пользователям (TTL 5 мин,
+	// см. personal_ml.go). Пересборка после новой оценки — через TTL.
+	mlMu    sync.Mutex
+	mlCache map[int64]mlEntry
 }
 
 func New(st *store.Store, agg *source.Aggregator, cfg config.Config) *Server {

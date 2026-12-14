@@ -211,14 +211,22 @@ type Astro struct {
 // Personal — персональная надстройка над индексом дня для пользователя
 // с датой рождения: транзиты текущих тел к натальному Солнцу, гармония
 // стихии Луны и дельта (в пределах [−12, +8]), сдвигающая базовый индекс
-// в personal_day_index.
+// в personal_day_index. Поверх астро-дельты аддитивно работает личная
+// ML-поправка ml_delta (в пределах [−15, +10]): остаточная регрессия
+// «оценка − day_index» на отклонениях условий от персональных норм —
+// она выучивает индивидуальную чувствительность к перепадам давления,
+// температуре, воздуху и геомагнитике. Итоговая delta = астро + ML.
 type Personal struct {
-	SunSign          string         `json:"sun_sign"`
-	SunLongitude     float64        `json:"sun_longitude"` // натальная долгота Солнца, 0..360
-	Aspects          []AstroAspect  `json:"aspects,omitempty"` // транзиты к натальному Солнцу (B = "Sun")
-	MoonHarmony      string         `json:"moon_harmony"`      // harmonious/tense — стихия Луны vs стихия натального Солнца
-	Delta            float64        `json:"delta"`             // смещение, [−12, +8]
-	PersonalDayIndex float64        `json:"personal_day_index"` // clamp(dayIndex+delta), 0..100
+	SunSign          string        `json:"sun_sign"`
+	SunLongitude     float64       `json:"sun_longitude"`      // натальная долгота Солнца, 0..360
+	Aspects          []AstroAspect `json:"aspects,omitempty"`  // транзиты к натальному Солнцу (B = "Sun")
+	MoonHarmony      string        `json:"moon_harmony"`       // harmonious/tense — стихия Луны vs стихия натального Солнца
+	Delta            float64       `json:"delta"`             // суммарное смещение (астро + ML), [−20, +15]
+	PersonalDayIndex float64       `json:"personal_day_index"` // clamp(dayIndex+delta), 0..100
+	MlDelta          float64       `json:"ml_delta"`          // личная ML-поправка, [−15, +10]; 0 при малых данных
+	MlSamples        int           `json:"ml_samples"`        // валидных пар «оценка ↔ её местный день»
+	MlConfidence     string        `json:"ml_confidence"`      // none/low/medium/high — честность личной модели
+	NormMode         string        `json:"norm_mode,omitempty"` // personal/blended/climate/default — источник нормы давления
 }
 
 // Horoscope — ежедневный текст гороскопа (freehoroscopeapi.com).
@@ -244,12 +252,13 @@ type DayIndex struct {
 
 // Rating — самооценка самочувствия пользователем (0–100, 100 = отлично).
 type Rating struct {
-	ID      int64     `json:"id"`
-	UserID  int64     `json:"user_id"`
-	Value   int       `json:"value"`
-	Note    string    `json:"note,omitempty"`
-	RatedAt time.Time `json:"rated_at"`
-	RatedOn string    `json:"rated_on"` // YYYY-MM-DD в таймзоне пользователя, одна оценка на местный день
+	ID       int64     `json:"id"`
+	UserID   int64     `json:"user_id"`
+	Value    int       `json:"value"`
+	Note     string    `json:"note,omitempty"`
+	RatedAt  time.Time `json:"rated_at"`
+	RatedOn  string    `json:"rated_on"`            // YYYY-MM-DD в таймзоне пользователя — день подачи, одна оценка на местный день
+	RatedFor string    `json:"rated_for,omitempty"` // день, к которому относится оценка; пусто = rated_on
 }
 
 // ForecastWeather — прогноз погоды на завтра (daily-строка Open-Meteo).

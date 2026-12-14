@@ -1264,7 +1264,7 @@ components:
 
     Personal:
       type: object
-      description: Персональная надстройка индекса дня (нужен user_id с birth_date) — транзиты к натальному Солнцу
+      description: Персональная надстройка индекса дня. Астро-часть — при наличии birth_date (транзиты к натальному Солнцу); ml_delta — личная регрессия на отклонениях условий от персональных норм (работает и без birth_date).
       properties:
         sun_sign: { type: string, enum: [Aries, Taurus, Gemini, Cancer, Leo, Virgo, Libra, Scorpio, Sagittarius, Capricorn, Aquarius, Pisces] }
         sun_longitude: { type: number, description: Натальная видимая долгота Солнца (полдень UTC даты рождения) }
@@ -1273,8 +1273,12 @@ components:
           description: Транзитные аспекты к натальному Солнцу (b = "Sun"), орбис 6°
           items: { $ref: "#/components/schemas/AstroAspect" }
         moon_harmony: { type: string, enum: [harmonious, tense], description: Стихия Луны vs стихия натального Солнца }
-        delta: { type: number, description: "Объяснимое смещение, в пределах [-12, +8]" }
+        delta: { type: number, description: "Итоговое смещение (астро + ml), в пределах [-20, +15]" }
         personal_day_index: { type: number, minimum: 0, maximum: 100, description: clamp(day_index + delta) }
+        ml_delta: { type: number, description: "Личная ML-поправка: индивидуальная чувствительность к отклонениям от норм (давление/температура/воздух/геомагнитика), clamp [-15, +10]" }
+        ml_samples: { type: integer, description: Число обучающих пар «оценка ↔ её день» (гейт day_index и n_obs >= 4) }
+        ml_confidence: { type: string, enum: [none, low, medium, high], description: Доверие: none < 8 пар или Trust=0; растёт с n и hold-out R² }
+        norm_mode: { type: string, enum: [default, climate, blended, personal], description: Норма давления для отклонений: personal (медиана 30 дней) / blended / climate
 
     Horoscope:
       type: object
@@ -1357,6 +1361,7 @@ components:
         prediction: { $ref: "#/components/schemas/Prediction" }
         model: { $ref: "#/components/schemas/ModelInfo" }
         tomorrow: { $ref: "#/components/schemas/ForecastDay" }
+        personal: { $ref: "#/components/schemas/Personal", description: Персональный блок для завтрашнего дня (астро-транзиты + ML к нормам) }
 
     ProfileFactor:
       type: object

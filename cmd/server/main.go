@@ -49,6 +49,10 @@ func main() {
 	go apiServer.RunSnapshotter(snapCtx, cfg.SnapshotPoll)
 	// утренние дайджесты: тикер проверяет местное время каждого пользователя
 	go apiServer.RunDigest(snapCtx, cfg.DigestTick)
+	// дневные rollup-агрегаты: снапшоты сворачиваются в day_conditions по
+	// локальным дням; первый проход (backfill) идёт сразу при старте —
+	// до первого retention-прохода сырых снапшотов
+	go apiServer.RunDailyRollup(snapCtx, time.Hour)
 	if cfg.FIRMSKey != "" {
 		log.Printf("fires source enabled (NASA FIRMS)")
 	}
