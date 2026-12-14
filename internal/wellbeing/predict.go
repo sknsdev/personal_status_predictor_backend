@@ -7,8 +7,14 @@ import (
 )
 
 // minRegressionSamples — минимум пар «условия → оценка» для личной регрессии;
-// пока их меньше, предсказание деградирует к среднему со сдвигом по индексу.
+// до него (и до minValidatedSamples) предсказание деградирует к среднему
+// со сдвигом по индексу.
 const minRegressionSamples = 5
+
+// minValidatedSamples — минимум пар для ridge-регрессии с честной hold-out
+// валидацией; на меньшей выборке регрессия не проверяема и выучивает шум
+// (см. Predict).
+const minValidatedSamples = 12
 
 // ridgeLambda — сила гребневой регуляризации (в масштабированных признаках).
 const ridgeLambda = 2.0
@@ -161,11 +167,14 @@ func clampScore(v float64) float64 {
 // Predict — предсказание самочувствия на завтра.
 // Цепочка деградации при малом числе оценок:
 //
-//	n == 0            → method=index_only: считаем, что пользователь ≈ «средний человек»,
-//	                    предсказание = завтрашний индекс качества дня;
-//	0 < n < 5         → method=index_shift: средняя оценка пользователя,
-//	                    сдвинутая на разницу индексов завтра/в оценённые дни;
-//	n >= 5            → method=ridge_regression: личная модель на признаках условий.
+//	n == 0     → method=index_only: считаем, что пользователь ≈ «средний человек»,
+//	             предсказание = завтрашний индекс качества дня;
+//	0 < n < 12 → method=index_shift: средняя оценка пользователя,
+//	             сдвинутая на разницу индексов завтра/в оценённые дни;
+//	             ridge на меньшей выборке без hold-out валидации выучивает шум
+//	             и расходится с индексом (антикорреляция весов);
+//	n >= 12    → method=ridge_regression, и только если hold-out R² > 0 —
+//	             иначе снова index_shift с честным confidence=low.
 func Predict(samples []TrainSample, xTomorrow []float64, tomorrowIndex float64) (Prediction, ModelInfo) {
 	n := len(samples)
 
@@ -183,7 +192,8 @@ func Predict(samples []TrainSample, xTomorrow []float64, tomorrowIndex float64) 
 	}
 	meanY := sumY / float64(n)
 
-	if n < minRegressionSamples {
+	// indexShift — сдвиг среднего по разнице индексов (деградация регрессии).
+	indexShift := func() (Prediction, ModelInfo) {
 		// X[1] = day_index/20 → восстанавливаем сырой индекс
 		var sumIdx float64
 		for _, s := range samples {
@@ -199,6 +209,10 @@ func Predict(samples []TrainSample, xTomorrow []float64, tomorrowIndex float64) 
 		}, ModelInfo{Samples: n, MeanRating: math.Round(meanY*10) / 10}
 	}
 
+	if n < minValidatedSamples {
+		return indexShift()
+	}
+
 	w := fitRidge(samples, ridgeLambda)
 	pred := clampScore(dot(w, xTomorrow))
 
@@ -207,7 +221,7 @@ func Predict(samples []TrainSample, xTomorrow []float64, tomorrowIndex float64) 
 	// samples уже упорядочены по времени (TrainingSamples ORDER BY rated_at).
 	var mae, r2 float64
 	holdout := 0
-	if n >= 12 {
+	if n >= minValidatedSamples {
 		h := n / 4
 		if h > 5 {
 			h = 5
@@ -237,6 +251,16 @@ func Predict(samples []TrainSample, xTomorrow []float64, tomorrowIndex float64) 
 			}
 		}
 		holdout = h
+	}
+
+	// анти-шумовой гейт: регрессия, не доказавшая точность на отложенных
+	// оценках (R² ≤ 0 — не лучше угадывания среднего), деградирует к
+	// index_shift — предсказание всегда остаётся согласованным с индексом.
+	if holdout > 0 && r2 <= 0 {
+		p, info := indexShift()
+		info.R2 = 0
+		info.Holdout = holdout
+		return p, info
 	}
 
 	// уверенность растёт только вместе с доказанной точностью на отложенных оценках

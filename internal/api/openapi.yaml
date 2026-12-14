@@ -1276,9 +1276,9 @@ components:
         delta: { type: number, description: "Итоговое смещение (астро + ml), в пределах [-20, +15]" }
         personal_day_index: { type: number, minimum: 0, maximum: 100, description: clamp(day_index + delta) }
         ml_delta: { type: number, description: "Личная ML-поправка: индивидуальная чувствительность к отклонениям от норм (давление/температура/воздух/геомагнитика), clamp [-15, +10]" }
-        ml_samples: { type: integer, description: Число обучающих пар «оценка ↔ её день» (гейт day_index и n_obs >= 4) }
-        ml_confidence: { type: string, enum: [none, low, medium, high], description: Доверие: none < 8 пар или Trust=0; растёт с n и hold-out R² }
-        norm_mode: { type: string, enum: [default, climate, blended, personal], description: Норма давления для отклонений: personal (медиана 30 дней) / blended / climate
+        ml_samples: { type: integer, description: "Число обучающих пар «оценка ↔ её день» (гейт n_obs >= 4)" }
+        ml_confidence: { type: string, enum: [none, low, medium, high], description: "Доверие: none < 8 пар или Trust=0; растёт с n и hold-out R²" }
+        norm_mode: { type: string, enum: [default, climate, blended, personal], description: "Норма давления для отклонений: personal (медиана 30 дней) / blended / climate" }
 
     Horoscope:
       type: object

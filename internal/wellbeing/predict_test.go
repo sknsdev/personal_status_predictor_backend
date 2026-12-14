@@ -83,6 +83,36 @@ func TestPredictRidgeLinear(t *testing.T) {
 	}
 }
 
+func TestPredictSmallSampleFallsBackToIndexShift(t *testing.T) {
+	// 6 оценок с антикорреляцией к индексу (шум малой выборки — жалоба №2:
+	// ridge без валидации выдавал 27 при дне на 93). Теперь n < 12 честно
+	// деградирует к index_shift, согласованным с индексом качества.
+	var samples []TrainSample
+	ids := []float64{80, 75, 70, 65, 60, 55}
+	ys := []float64{20, 30, 40, 50, 60, 70}
+	for i := range ids {
+		samples = append(samples, TrainSample{
+			X: scaleFeatures(ids[i], 15, 1013, 0, 10, 3, 12, 25, 8, 0, 1, 0.5, 1, 15, 4),
+			Y: ys[i],
+		})
+	}
+	x := scaleFeatures(80, 15, 1013, 0, 10, 3, 12, 25, 8, 0, 1, 0.5, 1, 15, 4)
+	p, m := Predict(samples, x, 80)
+	if p.Method != "index_shift" {
+		t.Fatalf("method = %s, want index_shift (no unvalidated ridge)", p.Method)
+	}
+	// средняя оценка 45, средний индекс 67.5, завтра 80 → 45 + 12.5 = 57.5
+	if math.Abs(p.Value-57.5) > 0.01 {
+		t.Fatalf("value = %v, want 57.5", p.Value)
+	}
+	if p.Confidence != "low" {
+		t.Fatalf("confidence = %s, want low", p.Confidence)
+	}
+	if m.Samples != 6 {
+		t.Fatalf("samples = %d, want 6", m.Samples)
+	}
+}
+
 func TestCoreIndexPerfectDay(t *testing.T) {
 	// комфортный день без штрафов
 	idx := coreIndex(coreVals{
