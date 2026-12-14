@@ -376,7 +376,9 @@ type TrainSample struct {
 }
 
 // TrainingSamples — все обучающие пары пользователя: каждая оценка
-// соединяется с ближайшим (±24 ч) снапшотом условий из observations.
+// соединяется с ближайшим (±6 ч) снапшотом условий из observations.
+// Узкое окно не даёт сцепить оценку «за сегодня» со вчерашним днём
+// (при редких снапшотах ±24 ч могли переметками).
 func (s *Store) TrainingSamples(ctx context.Context, userID int64) ([]TrainSample, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT r.value, obs.payload
@@ -385,8 +387,8 @@ func (s *Store) TrainingSamples(ctx context.Context, userID int64) ([]TrainSampl
 		     SELECT o.payload
 		     FROM observations o
 		     WHERE o.user_id = r.user_id
-		       AND o.observed_at BETWEEN r.rated_at - interval '24 hours'
-		                              AND r.rated_at + interval '24 hours'
+		       AND o.observed_at BETWEEN r.rated_at - interval '6 hours'
+		                              AND r.rated_at + interval '6 hours'
 		     ORDER BY abs(extract(epoch FROM (o.observed_at - r.rated_at)))
 		     LIMIT 1
 		 ) obs ON true
@@ -428,8 +430,8 @@ func (s *Store) ExportPairs(ctx context.Context, userID int64) ([]ExportPair, er
 		     SELECT o.payload
 		     FROM observations o
 		     WHERE o.user_id = r.user_id
-		       AND o.observed_at BETWEEN r.rated_at - interval '24 hours'
-		                              AND r.rated_at + interval '24 hours'
+		       AND o.observed_at BETWEEN r.rated_at - interval '6 hours'
+		                              AND r.rated_at + interval '6 hours'
 		     ORDER BY abs(extract(epoch FROM (o.observed_at - r.rated_at)))
 		     LIMIT 1
 		 ) obs ON true

@@ -9,6 +9,10 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	// встраиваем базу таймзон IANA в бинарник: в alpine-контейнерах нет
+	// /usr/share/zoneinfo, без этого LoadLocation("Europe/Moscow") молча
+	// деградирует в UTC и сдвигает местные дни (rated_on, дайджесты).
+	_ "time/tzdata"
 
 	"psp/internal/api"
 	"psp/internal/config"
