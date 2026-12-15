@@ -8,9 +8,10 @@
 #     personal_status_predictor_admin/
 #     personal_status_predictor_telegram/
 #
-# Наружу опубликована только админка (:8081, за паролем; для публичного
-# доступа ставьте HTTPS-реверс-прокси). Бэкенд и БД живут во внутренней
-# сети compose; бот ходит в бэкенд по http://server:8080.
+# Публичные адреса (HTTPS-реверс-прокси): backend — https://psp.fq3.ru,
+# админка — https://adminpsp.fq3.ru. В compose наружу проброшена только
+# админка (:8081, за паролем). Бэкенд и БД живут во внутренней сети compose;
+# админка и бот ходят в бэкенд по http://server:8080.
 
 services:
   db:

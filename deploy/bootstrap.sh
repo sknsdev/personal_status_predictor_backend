@@ -73,5 +73,5 @@ docker compose logs --tail=5 server || true
 docker compose logs --tail=5 bot    || true
 
 echo
-echo "ГОТОВО. Админка: http://<IP-сервера>:8081 (вход по PSP_ADMIN_PASSWORD)."
+echo "ГОТОВО. Админка: https://adminpsp.fq3.ru (резерв: http://<IP-сервера>:8081), backend: https://psp.fq3.ru."
 echo "Логи: docker compose logs -f <db|server|admin|bot> (в каталоге $PSP_DIR)"

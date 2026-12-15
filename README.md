@@ -97,6 +97,20 @@ scripts/backup.sh         — бэкап БД (pg_dump)
 - **Rate limiting + CORS**: token bucket на токен/IP (`PSP_RATE_RPS`), CORS
   для браузерных клиентов, OPTIONS preflight → 204.
 
+## Публичные адреса
+
+| Что | Адрес |
+|---|---|
+| Backend API (боевой) | `https://psp.fq3.ru` (только HTTPS) |
+| Админ-панель | `https://adminpsp.fq3.ru` |
+| Локальный запуск | `http://localhost:8080` |
+
+Публичные домены обслуживает HTTPS-реверс-прокси: `https://psp.fq3.ru` → backend
+`:8080`, `https://adminpsp.fq3.ru` → админка `:8081`. Клиент и телеграм-бот по
+умолчанию обращаются к `https://psp.fq3.ru`; для локальной разработки
+переопределяйте `PSP_API_URL=http://localhost:8080` (бот/админка) и
+`--dart-define=PSP_API_BASE_URL=http://localhost:8080` (Flutter-клиент).
+
 ## Запуск
 
 Требуется Go 1.23+ и Docker.

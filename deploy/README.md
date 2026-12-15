@@ -11,10 +11,15 @@
   personal_status_predictor_telegram/ # клон ..._telegram.git
 ```
 
-Наружу опубликована **только админка :8081** (вход по паролю; для публичного
-доступа поставьте HTTPS-реверс-прокси — cookie станет `Secure` автоматически).
-Бэкенд (`:8080`) и PostgreSQL (`:5432`) не публикуются: бот и админка ходят
-в бэкенд по внутренней сети compose (`http://server:8080`).
+Публичные адреса (HTTPS-реверс-прокси перед стеком):
+
+- backend API — `https://psp.fq3.ru` (→ `server:8080`);
+- админка — `https://adminpsp.fq3.ru` (→ `admin:8081`, вход по паролю;
+  за реверс-прокси cookie получает `Secure` автоматически).
+
+В compose наружу проброшена **только админка :8081**. Бэкенд (`:8080`) и
+PostgreSQL (`:5432`) не публикуются: бот и админка ходят в бэкенд по
+внутренней сети compose (`http://server:8080`).
 
 ## Установка (Ubuntu/Debian)
 
@@ -44,10 +49,13 @@ docker compose ps                 # все healthy/running
 docker compose logs -f server     # «listening :8080», кэши прогреты
 docker compose logs -f bot        # «authorized as @..._bot»
 curl -s http://localhost:8081/    # 303 на /login — админка жива
+curl -s https://psp.fq3.ru/healthz  # {"status":"ok"} — публичный backend жив
 ```
 
-Панель: `http://31.76.57.13:8081` → вход по `PSP_ADMIN_PASSWORD`
-(откройте порт 8081 в фаерволе: `ufw allow 8081/tcp`).
+Панель: `https://adminpsp.fq3.ru` → вход по `PSP_ADMIN_PASSWORD`. Backend для
+клиентов и бота: `https://psp.fq3.ru` (только HTTPS). Прямой доступ по IP
+`http://31.76.57.13:8081` остаётся резервным (только HTTP; порт 8081 должен
+быть открыт: `ufw allow 8081/tcp`).
 
 ## Обновление
 

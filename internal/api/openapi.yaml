@@ -38,6 +38,8 @@ info:
     Разрешён для браузерных клиентов (`Access-Control-Allow-Origin: *`,
     OPTIONS preflight → 204).
 servers:
+  - url: https://psp.fq3.ru
+    description: Боевой backend (только HTTPS)
   - url: http://localhost:8080
     description: Локальный запуск
 tags:
