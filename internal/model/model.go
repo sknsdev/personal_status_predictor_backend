@@ -2,14 +2,26 @@ package model
 
 import "time"
 
-// User — пользователь с геолокацией.
+// User — пользователь PSP. Локация опциональна (LocationSet=false →
+// Latitude/Longitude = 0); email/пароль/OAuth-привязки — способы входа.
 type User struct {
 	ID        int64   `json:"id"`
 	Name      string  `json:"name"`
+	Email     string  `json:"email,omitempty"`
 	Latitude  float64 `json:"latitude"`
 	Longitude float64 `json:"longitude"`
 	Timezone  string  `json:"timezone"` // IANA, напр. Europe/Moscow; резолвится по координатам
 	Locale    string  `json:"locale"`   // BCP-47 первичный подтег (en/ru…) — язык ответов API
+	// LocationSet — задана ли локация (latitude/longitude в БД не NULL).
+	// Клиент обязан смотреть на это поле, а не на нулевые координаты.
+	LocationSet bool `json:"location_set"`
+	// HasPassword — задан ли пароль (password_hash).
+	HasPassword bool `json:"has_password"`
+	// OAuthProviders — отсортированный список привязанных провайдеров
+	// (yandex/vk/google); опускается, если пуст.
+	OAuthProviders []string `json:"oauth_providers,omitempty"`
+	// PasswordHash — bcrypt-хеш; никогда не отдаётся в JSON.
+	PasswordHash string `json:"-"`
 	// ApiToken — персональный токен доступа (Bearer / X-API-Key).
 	// Отдаётся в JSON только при создании и сбросе, в остальных ответах скрыт.
 	ApiToken   string    `json:"api_token,omitempty"`
@@ -218,14 +230,14 @@ type Astro struct {
 // температуре, воздуху и геомагнитике. Итоговая delta = астро + ML.
 type Personal struct {
 	SunSign          string        `json:"sun_sign"`
-	SunLongitude     float64       `json:"sun_longitude"`      // натальная долгота Солнца, 0..360
-	Aspects          []AstroAspect `json:"aspects,omitempty"`  // транзиты к натальному Солнцу (B = "Sun")
-	MoonHarmony      string        `json:"moon_harmony"`       // harmonious/tense — стихия Луны vs стихия натального Солнца
-	Delta            float64       `json:"delta"`             // суммарное смещение (астро + ML), [−20, +15]
-	PersonalDayIndex float64       `json:"personal_day_index"` // clamp(dayIndex+delta), 0..100
-	MlDelta          float64       `json:"ml_delta"`          // личная ML-поправка, [−15, +10]; 0 при малых данных
-	MlSamples        int           `json:"ml_samples"`        // валидных пар «оценка ↔ её местный день»
-	MlConfidence     string        `json:"ml_confidence"`      // none/low/medium/high — честность личной модели
+	SunLongitude     float64       `json:"sun_longitude"`       // натальная долгота Солнца, 0..360
+	Aspects          []AstroAspect `json:"aspects,omitempty"`   // транзиты к натальному Солнцу (B = "Sun")
+	MoonHarmony      string        `json:"moon_harmony"`        // harmonious/tense — стихия Луны vs стихия натального Солнца
+	Delta            float64       `json:"delta"`               // суммарное смещение (астро + ML), [−20, +15]
+	PersonalDayIndex float64       `json:"personal_day_index"`  // clamp(dayIndex+delta), 0..100
+	MlDelta          float64       `json:"ml_delta"`            // личная ML-поправка, [−15, +10]; 0 при малых данных
+	MlSamples        int           `json:"ml_samples"`          // валидных пар «оценка ↔ её местный день»
+	MlConfidence     string        `json:"ml_confidence"`       // none/low/medium/high — честность личной модели
 	NormMode         string        `json:"norm_mode,omitempty"` // personal/blended/climate/default — источник нормы давления
 }
 

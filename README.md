@@ -167,6 +167,10 @@ docker compose up -d --build
 | `PSP_DIGEST_TICK` | `1m` | период проверки «кому пора отправить дайджест» |
 | `PSP_BACKFILL_MAX_DAYS` | `92` | максимум дней backfill (лимит Open-Meteo past_days) |
 | `PSP_PPROF_ADDR` | пусто (выкл.) | отдельный порт `net/http/pprof` (`/debug/pprof/*`) для профилирования |
+| `PSP_PUBLIC_URL` | `https://psp.fq3.ru` | публичный адрес backend для OAuth `redirect_uri` (без хвостового `/`) |
+| `PSP_YANDEX_CLIENT_ID`, `PSP_YANDEX_CLIENT_SECRET` | пусто | Yandex ID OAuth; провайдер включён, если заданы оба |
+| `PSP_VK_CLIENT_ID`, `PSP_VK_CLIENT_SECRET` | пусто | VK ID (id.vk.ru) OAuth; включён при заданном `client_id`, `secret` опционален |
+| `PSP_GOOGLE_CLIENT_ID`, `PSP_GOOGLE_CLIENT_SECRET` | пусто | Google OAuth; провайдер включён, если заданы оба |
 
 ## API
 
@@ -184,6 +188,44 @@ X-API-Key: <api_token>
 `200` (и `api_token` в ответах пользователей больше не светится).
 Потерянный токен: `POST /api/v1/users/{id}/token/reset` (требует текущий
 токен, возвращает новый).
+
+### Вход по email/паролю и OAuth
+
+Кроме legacy-регистрации по координатам (`POST /api/v1/users`), доступны:
+
+- `POST /api/v1/auth/register` — регистрация по email + паролю (bcrypt, 8..72
+  байта); координаты, имя, `locale`, `birth_date` опциональны. В ответе —
+  пользователь с `api_token`.
+- `POST /api/v1/auth/login` — вход по email/паролю; неверные данные →
+  `401 invalid_credentials` (для несуществующего email выполняется фиктивное
+  bcrypt-сравнение).
+- OAuth (Yandex ID / VK ID / Google) с опросом без deep-link:
+  `GET /api/v1/auth/providers`, `POST /api/v1/auth/oauth/{provider}/start`
+  (режимы `login`/`link`), `GET /api/v1/auth/oauth/{provider}/callback`
+  (HTML-страница для браузера), `POST /api/v1/auth/oauth/poll`.
+- `POST /api/v1/users/{id}/password` — задать/сменить пароль;
+  `POST /api/v1/users/{id}/oauth/{provider}/unlink` — отвязать провайдера
+  (нельзя отвязать последний способ входа → `400 oauth_unlink_last_method`).
+
+Пользователь, зарегистрированный по email/OAuth без координат, получает
+`location_set=false` (`latitude`/`longitude` = 0). Координатные эндпоинты
+(`/conditions?user_id=`, `/day-index?user_id=`, `/users/{id}/forecast`,
+`/users/{id}/backfill`, а также админские `/admin/users/{id}/backfill`,
+`/snapshot`, `/conditions`, `/forecast`) для него отвечают
+`400 location_required`, пока локация не задана через
+`PATCH /api/v1/users/{id}` с `latitude`+`longitude`. Фоновые снапшоты и
+утренние дайджесты таких пользователей пропускают. `GET/PATCH /users/{id}`,
+`/history`, `/ratings`, `/profile`, `/export`, `/horoscope` работают.
+Публичные запросы `/conditions?lat=&lon=` и `/day-index?lat=&lon=` работают
+как раньше.
+
+Для OAuth зарегистрируйте redirect URI у провайдеров:
+`{PSP_PUBLIC_URL}/api/v1/auth/oauth/yandex/callback`,
+`{PSP_PUBLIC_URL}/api/v1/auth/oauth/vk/callback`,
+`{PSP_PUBLIC_URL}/api/v1/auth/oauth/google/callback`.
+Провайдер включается заданием `PSP_<PROVIDER>_CLIENT_ID`/`_CLIENT_SECRET`
+(VK — достаточно `client_id`); при старте сервер пишет в лог список
+включённых провайдеров (без секретов).
 
 ### `GET /healthz`
 Проверка живости (`status: ok`; при недоступной БД — `503 degraded`).

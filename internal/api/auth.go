@@ -34,7 +34,7 @@ func (s *Server) authUser(w http.ResponseWriter, r *http.Request, id int64) (*mo
 		s.fail(w, r, http.StatusUnauthorized, "auth_required")
 		return nil, false
 	}
-	u, err := s.store.GetUserByToken(r.Context(), token)
+	u, err := s.authStore().GetUserByToken(r.Context(), token)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			s.fail(w, r, http.StatusUnauthorized, "auth_required")

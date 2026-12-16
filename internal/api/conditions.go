@@ -28,6 +28,12 @@ func (s *Server) resolvePoint(w http.ResponseWriter, r *http.Request) (u *model.
 		if !ok {
 			return nil, 0, 0, false
 		}
+		if !u.LocationSet {
+			// OAuth/email-пользователь без координат: условия по нему не считаются,
+			// пока не задана локация (PATCH /users/{id} с latitude+longitude).
+			s.failUser(w, r, u, http.StatusBadRequest, "location_required")
+			return nil, 0, 0, false
+		}
 		return u, u.Latitude, u.Longitude, true
 	}
 	var err error
@@ -142,6 +148,10 @@ func (s *Server) forecast(w http.ResponseWriter, r *http.Request) {
 	}
 	u, ok := s.authUser(w, r, id)
 	if !ok {
+		return
+	}
+	if !u.LocationSet {
+		s.failUser(w, r, u, http.StatusBadRequest, "location_required")
 		return
 	}
 	resp, err := s.forecastCore(r.Context(), u)

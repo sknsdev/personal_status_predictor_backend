@@ -7,6 +7,7 @@ import (
 	_ "net/http/pprof" // /debug/pprof на отдельном порту (PSP_PPROF_ADDR)
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 	// встраиваем базу таймзон IANA в бинарник: в alpine-контейнерах нет
@@ -58,6 +59,12 @@ func main() {
 	}
 	if cfg.OpenAQKey != "" {
 		log.Printf("station AQ source enabled (OpenAQ)")
+	}
+	// OAuth-провайдеры: только имена включённых, без client_id/secret.
+	if enabled := apiServer.OAuthEnabledProviders(); len(enabled) > 0 {
+		log.Printf("oauth providers enabled: %s", strings.Join(enabled, ", "))
+	} else {
+		log.Printf("oauth providers: none enabled (email/password only)")
 	}
 
 	// pprof-эндпоинты на отдельном порту: включается только PSP_PPROF_ADDR

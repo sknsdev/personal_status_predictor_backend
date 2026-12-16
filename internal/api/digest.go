@@ -49,6 +49,9 @@ func (s *Server) digestPass(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if !u.LocationSet {
+			continue // без координат индекс дня не построить
+		}
 		if u.NotifyHour == nil || u.WebhookURL == nil {
 			continue
 		}

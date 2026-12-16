@@ -112,17 +112,17 @@ func (s *Server) lastClimate(ctx context.Context, userID int64) *model.ClimateNo
 func rollupAgg(r store.DayRollup) wellbeing.DayAgg {
 	return wellbeing.DayAgg{
 		PressureMSL: r.PressureMean,
-		PressureMin:  r.PressureMin,
-		PressureMax:  r.PressureMax,
-		TempMean:     r.TempMean,
-		Humidity:     r.HumidityMean,
-		UV:           r.UVMax,
-		Wind:         r.WindMax,
-		Precip:       r.PrecipSum,
-		EAQI:         r.EAQIMean,
-		PM25:         r.PM25Mean,
-		Pollen:       r.PollenMax,
-		Kp:           r.KpMax,
+		PressureMin: r.PressureMin,
+		PressureMax: r.PressureMax,
+		TempMean:    r.TempMean,
+		Humidity:    r.HumidityMean,
+		UV:          r.UVMax,
+		Wind:        r.WindMax,
+		Precip:      r.PrecipSum,
+		EAQI:        r.EAQIMean,
+		PM25:        r.PM25Mean,
+		Pollen:      r.PollenMax,
+		Kp:          r.KpMax,
 	}
 }
 

@@ -193,6 +193,10 @@ func (s *Server) adminBackfill(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusInternalServerError, "internal")
 		return
 	}
+	if !u.LocationSet {
+		s.fail(w, r, http.StatusBadRequest, "location_required")
+		return
+	}
 	days := s.backfillDays(w, r, u)
 	if days == 0 {
 		return
@@ -235,6 +239,10 @@ func (s *Server) adminUserSnapshot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusInternalServerError, "internal")
 		return
 	}
+	if !u.LocationSet {
+		s.fail(w, r, http.StatusBadRequest, "location_required")
+		return
+	}
 	conds := s.agg.Conditions(r.Context(), u.Latitude, u.Longitude)
 	payload, merr := json.Marshal(conds)
 	if merr != nil {
@@ -271,6 +279,10 @@ func (s *Server) adminUserConditions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.fail(w, r, http.StatusInternalServerError, "internal")
+		return
+	}
+	if !u.LocationSet {
+		s.fail(w, r, http.StatusBadRequest, "location_required")
 		return
 	}
 	conds := s.agg.Conditions(r.Context(), u.Latitude, u.Longitude)
@@ -370,6 +382,10 @@ func (s *Server) adminUserForecast(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.fail(w, r, http.StatusInternalServerError, "internal")
+		return
+	}
+	if !u.LocationSet {
+		s.fail(w, r, http.StatusBadRequest, "location_required")
 		return
 	}
 	resp, err := s.forecastCore(r.Context(), u)

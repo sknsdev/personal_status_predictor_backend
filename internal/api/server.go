@@ -12,6 +12,7 @@ import (
 	"psp/internal/config"
 	"psp/internal/i18n"
 	"psp/internal/metrics"
+	"psp/internal/oauth"
 	"psp/internal/source"
 	"psp/internal/store"
 )
@@ -21,6 +22,10 @@ type Server struct {
 	store *store.Store
 	agg   *source.Aggregator
 	cfg   config.Config
+	// auth — то же хранилище, что store, но через узкий интерфейс: auth-хендлеры
+	// тестируются без PostgreSQL. oauth — настроенные провайдеры (из cfg).
+	auth  authStore
+	oauth *oauth.Service
 
 	// rollupMark — водяной знак дневного rollup: снапшоты старше уже
 	// свернуты в day_conditions. Нулевое значение = истории ещё нет,
@@ -35,7 +40,7 @@ type Server struct {
 }
 
 func New(st *store.Store, agg *source.Aggregator, cfg config.Config) *Server {
-	return &Server{store: st, agg: agg, cfg: cfg}
+	return &Server{store: st, agg: agg, cfg: cfg, auth: st, oauth: newOAuthService(cfg)}
 }
 
 // Routes собирает роутер (Go 1.22+ pattern mux) + middleware.
@@ -48,9 +53,18 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /docs", s.docsHandler)
 	mux.HandleFunc("GET /api/v1/i18n", s.i18nCatalog)
 	mux.HandleFunc("POST /api/v1/users", s.createUser)
+	// Аутентификация: email/пароль и OAuth (docs/auth-contract.md).
+	mux.HandleFunc("GET /api/v1/auth/providers", s.authProviders)
+	mux.HandleFunc("POST /api/v1/auth/register", s.authRegister)
+	mux.HandleFunc("POST /api/v1/auth/login", s.authLogin)
+	mux.HandleFunc("POST /api/v1/auth/oauth/poll", s.oauthPoll)
+	mux.HandleFunc("POST /api/v1/auth/oauth/{provider}/start", s.oauthStart)
+	mux.HandleFunc("GET /api/v1/auth/oauth/{provider}/callback", s.oauthCallback)
 	mux.HandleFunc("GET /api/v1/users/{id}", s.getUser)
 	mux.HandleFunc("PATCH /api/v1/users/{id}", s.patchUser)
 	mux.HandleFunc("POST /api/v1/users/{id}/token/reset", s.resetToken)
+	mux.HandleFunc("POST /api/v1/users/{id}/password", s.changePassword)
+	mux.HandleFunc("POST /api/v1/users/{id}/oauth/{provider}/unlink", s.unlinkOAuth)
 	mux.HandleFunc("GET /api/v1/users/{id}/history", s.history)
 	mux.HandleFunc("POST /api/v1/users/{id}/ratings", s.postRating)
 	mux.HandleFunc("GET /api/v1/users/{id}/ratings", s.listRatings)

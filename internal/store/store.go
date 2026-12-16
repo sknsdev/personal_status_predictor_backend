@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"psp/internal/model"
@@ -18,7 +19,28 @@ import (
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
-var ErrNotFound = errors.New("not found")
+var (
+	ErrNotFound = errors.New("not found")
+	// ErrEmailTaken — email уже занят (unique violation по idx_users_email).
+	ErrEmailTaken = errors.New("email taken")
+	// ErrOAuthAlreadyLinked — провайдер уже привязан (к этому пользователю
+	// или этот провайдер-аккаунт уже привязан к другому).
+	ErrOAuthAlreadyLinked = errors.New("oauth already linked")
+	// ErrOAuthLastMethod — отвязка лишила бы пользователя последнего способа входа.
+	ErrOAuthLastMethod = errors.New("oauth unlink last auth method")
+)
+
+// isUniqueViolation — ошибка PostgreSQL unique_violation (23505).
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+// isForeignKeyViolation — ошибка PostgreSQL foreign_key_violation (23503).
+func isForeignKeyViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}
 
 type Store struct {
 	pool *pgxpool.Pool
@@ -65,8 +87,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 
 func scanUser(row pgx.Row) (*model.User, error) {
 	var u model.User
-	err := row.Scan(&u.ID, &u.Name, &u.Latitude, &u.Longitude, &u.Timezone, &u.Locale,
-		&u.ApiToken, &u.NotifyHour, &u.WebhookURL, &u.BirthDate, &u.SunSign, &u.CreatedAt, &u.UpdatedAt)
+	err := row.Scan(userScanDest(&u)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -76,9 +97,25 @@ func scanUser(row pgx.Row) (*model.User, error) {
 	return &u, nil
 }
 
+// userScanDest — приёмники для userCols в том же порядке.
+func userScanDest(u *model.User) []any {
+	return []any{
+		&u.ID, &u.Name, &u.Email,
+		&u.Latitude, &u.Longitude, &u.LocationSet,
+		&u.Timezone, &u.Locale, &u.HasPassword, &u.OAuthProviders,
+		&u.PasswordHash, &u.ApiToken, &u.NotifyHour, &u.WebhookURL,
+		&u.BirthDate, &u.SunSign, &u.CreatedAt, &u.UpdatedAt,
+	}
+}
+
 // userCols — стабильный список колонок users для всех запросов.
-// birth_date::text — YYYY-MM-DD; COALESCE для nullable sun_sign.
-const userCols = `id, name, latitude, longitude, timezone, locale, api_token, notify_hour, webhook_url, birth_date::text, COALESCE(sun_sign, ''), created_at, updated_at`
+// birth_date::text — YYYY-MM-DD; COALESCE для nullable sun_sign/email/координат;
+// location_set = latitude IS NOT NULL; oauth_providers — отсортированный
+// array_agg из user_oauth (пустой массив, если привязок нет).
+const userCols = `id, name, COALESCE(email, ''), COALESCE(latitude, 0), COALESCE(longitude, 0), (latitude IS NOT NULL),
+	timezone, locale, (password_hash IS NOT NULL),
+	COALESCE((SELECT array_agg(provider ORDER BY provider) FROM user_oauth uo WHERE uo.user_id = users.id), ARRAY[]::text[]),
+	COALESCE(password_hash, ''), api_token, notify_hour, webhook_url, birth_date::text, COALESCE(sun_sign, ''), created_at, updated_at`
 
 // newToken — случайный API-токен (32 hex-символа).
 func newToken() string {
@@ -149,8 +186,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]model.User, error) {
 	out := make([]model.User, 0, 8)
 	for rows.Next() {
 		var u model.User
-		if err := rows.Scan(&u.ID, &u.Name, &u.Latitude, &u.Longitude, &u.Timezone, &u.Locale,
-			&u.ApiToken, &u.NotifyHour, &u.WebhookURL, &u.BirthDate, &u.SunSign, &u.CreatedAt, &u.UpdatedAt); err != nil {
+		if err := rows.Scan(userScanDest(&u)...); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -169,11 +205,24 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, name *string, lat, lon
 	if name != nil {
 		cur.Name = *name
 	}
-	if lat != nil {
-		cur.Latitude = *lat
+	// Координаты: пока локация не задана, NULL в БД сохраняется, пока не
+	// придут обе координаты (или хотя бы одна — тогда вторая добирается из
+	// текущих значений, 0 для незаданной). PATCH с lat+lon задаёт локацию.
+	var latVal, lonVal any
+	if cur.LocationSet {
+		latVal, lonVal = cur.Latitude, cur.Longitude
 	}
-	if lon != nil {
-		cur.Longitude = *lon
+	if lat != nil || lon != nil {
+		newLat, newLon := cur.Latitude, cur.Longitude
+		if lat != nil {
+			newLat = *lat
+		}
+		if lon != nil {
+			newLon = *lon
+		}
+		cur.Latitude, cur.Longitude = newLat, newLon
+		cur.LocationSet = true
+		latVal, lonVal = newLat, newLon
 	}
 	if tz != nil && *tz != "" {
 		cur.Timezone = *tz
@@ -191,7 +240,7 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, name *string, lat, lon
 		`UPDATE users SET name = $2, latitude = $3, longitude = $4, timezone = $5, locale = $6, birth_date = $7, sun_sign = $8, updated_at = now()
 		 WHERE id = $1
 		 RETURNING `+userCols,
-		id, cur.Name, cur.Latitude, cur.Longitude, cur.Timezone, cur.Locale, cur.BirthDate, newSign)
+		id, cur.Name, latVal, lonVal, cur.Timezone, cur.Locale, cur.BirthDate, newSign)
 	return scanUser(row)
 }
 
@@ -738,8 +787,10 @@ type UserStat struct {
 	LastRatingAt *time.Time `json:"last_rating_at"`
 }
 
-const userStatCols = `u.id, u.name, u.latitude, u.longitude, u.timezone, u.locale,
-	u.api_token, u.notify_hour, u.webhook_url, u.birth_date::text, COALESCE(u.sun_sign, ''),
+const userStatCols = `u.id, u.name, COALESCE(u.email, ''), COALESCE(u.latitude, 0), COALESCE(u.longitude, 0), (u.latitude IS NOT NULL),
+	u.timezone, u.locale, (u.password_hash IS NOT NULL),
+	COALESCE((SELECT array_agg(provider ORDER BY provider) FROM user_oauth uo WHERE uo.user_id = u.id), ARRAY[]::text[]),
+	COALESCE(u.password_hash, ''), u.api_token, u.notify_hour, u.webhook_url, u.birth_date::text, COALESCE(u.sun_sign, ''),
 	u.created_at, u.updated_at,
 	(SELECT count(*) FROM ratings r WHERE r.user_id = u.id),
 	(SELECT max(observed_at) FROM observations o WHERE o.user_id = u.id),
@@ -747,10 +798,8 @@ const userStatCols = `u.id, u.name, u.latitude, u.longitude, u.timezone, u.local
 
 func scanUserStat(row pgx.Row) (*UserStat, error) {
 	var us UserStat
-	err := row.Scan(&us.ID, &us.Name, &us.Latitude, &us.Longitude, &us.Timezone, &us.Locale,
-		&us.ApiToken, &us.NotifyHour, &us.WebhookURL, &us.BirthDate, &us.SunSign,
-		&us.CreatedAt, &us.UpdatedAt,
-		&us.RatingsCount, &us.LastObsAt, &us.LastRatingAt)
+	dest := append(userScanDest(&us.User), &us.RatingsCount, &us.LastObsAt, &us.LastRatingAt)
+	err := row.Scan(dest...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -771,10 +820,8 @@ func (s *Store) ListUserStats(ctx context.Context) ([]UserStat, error) {
 	out := make([]UserStat, 0, 8)
 	for rows.Next() {
 		var us UserStat
-		if err := rows.Scan(&us.ID, &us.Name, &us.Latitude, &us.Longitude, &us.Timezone, &us.Locale,
-			&us.ApiToken, &us.NotifyHour, &us.WebhookURL, &us.BirthDate, &us.SunSign,
-			&us.CreatedAt, &us.UpdatedAt,
-			&us.RatingsCount, &us.LastObsAt, &us.LastRatingAt); err != nil {
+		dest := append(userScanDest(&us.User), &us.RatingsCount, &us.LastObsAt, &us.LastRatingAt)
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
 		out = append(out, us)

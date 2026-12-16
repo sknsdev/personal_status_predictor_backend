@@ -105,6 +105,9 @@ func (s *Server) snapshotPass(ctx context.Context) int64 {
 // snapshotUser — сбор и запись снапшота одного пользователя.
 // Возвращает true, если снапшот был записан (для метрик прохода).
 func (s *Server) snapshotUser(ctx context.Context, u model.User) bool {
+	if !u.LocationSet {
+		return false // без координат снапшот невозможен (пользователь без локации)
+	}
 	last, err := s.store.LastObservationAt(ctx, u.ID)
 	if err != nil {
 		log.Printf("snapshotter: last obs user %d: %v", u.ID, err)

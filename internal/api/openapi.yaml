@@ -44,6 +44,7 @@ servers:
     description: Локальный запуск
 tags:
   - name: Users
+  - name: Auth
   - name: Ratings
   - name: Conditions
   - name: Forecast
@@ -589,6 +590,253 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+  /api/v1/auth/providers:
+    get:
+      operationId: getAuthProviders
+      summary: OAuth-провайдеры (публичный)
+      security: []
+      tags: [Auth]
+      responses:
+        "200":
+          description: Провайдеры в фиксированном порядке yandex, vk, google
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OAuthProvidersResponse" }
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/auth/register:
+    post:
+      operationId: register
+      summary: Регистрация по email и паролю (в ответе — api_token)
+      security: []
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AuthRegisterInput" }
+            examples:
+              full:
+                value: { email: "ivan@example.com", password: "secret123", name: "Иван", locale: ru, latitude: 55.75, longitude: 37.62, birth_date: "1990-01-01" }
+      responses:
+        "201":
+          description: Пользователь создан; api_token показывается только здесь
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "400":
+          description: "Ошибки валидации (email_invalid, password_too_short, password_too_long, invalid_coords, birth_date_invalid, locale_invalid)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "409":
+          description: "email уже занят (email_taken)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      summary: Вход по email и паролю (в ответе — api_token)
+      security: []
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AuthLoginInput" }
+      responses:
+        "200":
+          description: Пользователь с api_token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: "Неверный email или пароль (invalid_credentials); одинаково для несуществующего email и OAuth-пользователя без пароля"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/auth/oauth/{provider}/start:
+    post:
+      operationId: oauthStart
+      summary: Старт OAuth-flow (login или link) — возвращает auth_url и poll_token
+      tags: [Auth]
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { type: string, enum: [yandex, vk, google] }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OAuthStartInput" }
+      responses:
+        "200":
+          description: Flow создан; auth_url открывается в браузере, poll_token опрашивается через /auth/oauth/poll
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OAuthStartResponse" }
+        "400":
+          description: "oauth_provider_unknown / oauth_provider_disabled"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/auth/oauth/{provider}/callback:
+    get:
+      operationId: oauthCallback
+      summary: OAuth callback (браузер) — HTML-страница успеха/ошибки, без внешних ресурсов
+      security: []
+      tags: [Auth]
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { type: string, enum: [yandex, vk, google] }
+        - name: code
+          in: query
+          schema: { type: string }
+        - name: state
+          in: query
+          schema: { type: string }
+        - name: device_id
+          in: query
+          description: VK ID — обязателен для обмена code на токен
+          schema: { type: string }
+        - name: error
+          in: query
+          description: Отказ пользователя (например, access_denied)
+          schema: { type: string }
+      responses:
+        "200":
+          description: Flow завершён (успех или ошибка — статус забирает poll)
+          content:
+            text/html:
+              schema: { type: string }
+        "400":
+          description: Неизвестный/просроченный state или ошибка flow; HTML-страница на языке flow
+          content:
+            text/html:
+              schema: { type: string }
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/auth/oauth/poll:
+    post:
+      operationId: oauthPoll
+      summary: Опрос статуса OAuth-flow
+      security: []
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OAuthPollInput" }
+      responses:
+        "200":
+          description: "authorized — пользователь с api_token и status=authorized"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OAuthPollResponse" }
+        "202":
+          description: "pending — пользователь ещё не завершил вход"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OAuthPollPending" }
+        "400":
+          description: "flow завершился ошибкой (oauth_denied, oauth_already_linked, oauth_exchange_failed, oauth_profile_failed)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "404":
+          description: "flow не найден (oauth_flow_not_found)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "410":
+          description: "flow истёк (oauth_expired)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/users/{id}/password:
+    post:
+      operationId: setPassword
+      summary: Задать или сменить пароль (владелец токена)
+      tags: [Users]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PasswordSetInput" }
+      responses:
+        "200":
+          description: Пользователь без токена, has_password=true
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "400":
+          description: "invalid_current_password (если has_password=true) / password_required / password_too_short / password_too_long"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/users/{id}/oauth/{provider}/unlink:
+    post:
+      operationId: unlinkOAuth
+      summary: Отвязать OAuth-провайдера (владелец токена)
+      tags: [Users]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+        - name: provider
+          in: path
+          required: true
+          schema: { type: string, enum: [yandex, vk, google] }
+      responses:
+        "200":
+          description: Пользователь без токена; oauth_providers обновлён
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "400":
+          description: "oauth_provider_unknown / oauth_unlink_last_method"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "oauth_not_linked"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
   /api/v1/admin/stats:
     get:
       operationId: adminStats
@@ -987,8 +1235,15 @@ components:
       properties:
         id: { type: integer, format: int64 }
         name: { type: string }
-        latitude: { type: number }
-        longitude: { type: number }
+        email: { type: string, format: email, description: "Опускается, если не задан; хранится в нижнем регистре" }
+        latitude: { type: number, description: "0, если location_set=false" }
+        longitude: { type: number, description: "0, если location_set=false" }
+        location_set: { type: boolean, description: "false у email/OAuth-пользователей без координат; тогда координатные эндпоинты → 400 location_required" }
+        has_password: { type: boolean, description: "true, если задан пароль" }
+        oauth_providers:
+          type: array
+          description: "Привязанные OAuth-провайдеры (yandex/vk/google), отсортированы; опускается, если пуст"
+          items: { type: string, enum: [yandex, vk, google] }
         timezone: { type: string, description: IANA, напр. Europe/Moscow }
         locale: { type: string, description: "язык сообщений API (en/ru)" }
         api_token:
@@ -1494,3 +1749,81 @@ components:
         items:
           type: array
           items: { $ref: "#/components/schemas/AdminUserStat" }
+
+    AuthRegisterInput:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        password: { type: string, description: "8..72 байта UTF-8 (лимит bcrypt)" }
+        name: { type: string, description: "По умолчанию — часть email до @" }
+        locale: { type: string, example: ru }
+        latitude: { type: number, minimum: -90, maximum: 90 }
+        longitude: { type: number, minimum: -180, maximum: 180 }
+        birth_date: { type: string, example: "1990-01-01" }
+
+    AuthLoginInput:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string }
+
+    OAuthProviderInfo:
+      type: object
+      required: [id, label, enabled]
+      properties:
+        id: { type: string, enum: [yandex, vk, google] }
+        label: { type: string, example: Yandex }
+        enabled: { type: boolean }
+
+    OAuthProvidersResponse:
+      type: object
+      required: [providers]
+      properties:
+        providers:
+          type: array
+          items: { $ref: "#/components/schemas/OAuthProviderInfo" }
+
+    OAuthStartInput:
+      type: object
+      properties:
+        mode: { type: string, enum: [login, link], default: login }
+        locale: { type: string, example: ru }
+
+    OAuthStartResponse:
+      type: object
+      required: [provider, auth_url, poll_token, expires_in]
+      properties:
+        provider: { type: string, enum: [yandex, vk, google] }
+        auth_url: { type: string, format: uri }
+        poll_token: { type: string, description: "Непрозрачный токен опроса; в БД хранится только SHA-256" }
+        expires_in: { type: integer, example: 600 }
+
+    OAuthPollInput:
+      type: object
+      required: [poll_token]
+      properties:
+        poll_token: { type: string }
+
+    OAuthPollPending:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, const: pending }
+
+    OAuthPollResponse:
+      allOf:
+        - $ref: "#/components/schemas/User"
+        - type: object
+          required: [status]
+          properties:
+            status: { type: string, const: authorized }
+            api_token: { type: string, description: "Выдаётся как при логине; показывается только в poll" }
+
+    PasswordSetInput:
+      type: object
+      required: [new_password]
+      properties:
+        current_password: { type: string, description: "Обязателен, если has_password=true" }
+        new_password: { type: string, description: "8..72 байта UTF-8" }

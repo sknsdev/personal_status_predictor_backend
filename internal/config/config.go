@@ -38,6 +38,17 @@ type Config struct {
 	BackfillMaxDays  int           // PSP_BACKFILL_MAX_DAYS — потолок backfill-запроса (лимит past_days Open-Meteo = 92)
 	PprofAddr        string        // PSP_PPROF_ADDR — отдельный порт net/http/pprof, пусто = выключен
 	AdminToken       string        // PSP_ADMIN_TOKEN — токен админ-API (маршруты /api/v1/admin/*), пусто = выключены
+	// PublicURL — публичный адрес backend для OAuth redirect_uri
+	// (PSP_PUBLIC_URL, без хвостового «/»).
+	PublicURL string
+	// OAuth-провайдеры. Провайдер включён, если заданы id и secret
+	// (для VK достаточно client_id: secret опционален).
+	YandexClientID     string // PSP_YANDEX_CLIENT_ID
+	YandexClientSecret string // PSP_YANDEX_CLIENT_SECRET
+	VKClientID         string // PSP_VK_CLIENT_ID
+	VKClientSecret     string // PSP_VK_CLIENT_SECRET (опционален)
+	GoogleClientID     string // PSP_GOOGLE_CLIENT_ID
+	GoogleClientSecret string // PSP_GOOGLE_CLIENT_SECRET
 }
 
 func str(key, def string) string {
@@ -72,34 +83,41 @@ func f64(key string, def float64) float64 {
 func Load() Config {
 	loadDotEnv(".env") // локальные ключи; переменные окружения имеют приоритет
 	return Config{
-		HTTPAddr:         str("PSP_HTTP_ADDR", ":8080"),
-		DBURL:            str("PSP_DB_URL", "postgres://psp:psp@localhost:5432/psp?sslmode=disable"),
-		HTTPTimeout:      dur("PSP_HTTP_TIMEOUT", 15*time.Second),
-		WeatherTTL:       dur("PSP_WEATHER_TTL", 10*time.Minute),
-		AQTTL:            dur("PSP_AQ_TTL", 30*time.Minute),
-		GlobalTTL:        dur("PSP_GLOBAL_TTL", 15*time.Minute),
-		GridStep:         f64("PSP_GRID_STEP", 0.05),
-		SnapshotInterval: dur("PSP_SNAPSHOT_INTERVAL", 15*time.Minute),
-		SeismicRadiusKm:  f64("PSP_SEISMIC_RADIUS_KM", 1000),
-		SeismicLimit:     int(f64("PSP_SEISMIC_LIMIT", 10)),
-		ForecastTTL:      dur("PSP_FORECAST_TTL", 30*time.Minute),
-		FIRMSKey:         str("PSP_FIRMS_KEY", ""),
-		FireRadiusKm:     f64("PSP_FIRE_RADIUS_KM", 500),
-		FireLimit:        int(f64("PSP_FIRE_LIMIT", 20)),
-		FireTTL:          dur("PSP_FIRE_TTL", 30*time.Minute),
-		OpenAQKey:        str("PSP_OPENAQ_KEY", ""),
-		OpenAQRadiusM:    int(f64("PSP_OPENAQ_RADIUS_M", 25000)),
-		SnapshotPoll:     dur("PSP_SNAPSHOT_POLL", 5*time.Minute),
-		SnapshotWorkers:  int(f64("PSP_SNAPSHOT_WORKERS", 8)),
-		RateRPS:          f64("PSP_RATE_RPS", 5),
-		RateBurst:        int(f64("PSP_RATE_BURST", 20)),
-		RetentionDays:    int(f64("PSP_RETENTION_DAYS", 0)),
-		ClimateTTL:       dur("PSP_CLIMATE_TTL", 24*time.Hour),
-		ClimateYears:     int(f64("PSP_CLIMATE_YEARS", 10)),
-		DigestTick:       dur("PSP_DIGEST_TICK", 1*time.Minute),
-		PprofAddr:        str("PSP_PPROF_ADDR", ""),
-		BackfillMaxDays:  int(f64("PSP_BACKFILL_MAX_DAYS", 92)),
-		AdminToken:       str("PSP_ADMIN_TOKEN", ""),
+		HTTPAddr:           str("PSP_HTTP_ADDR", ":8080"),
+		DBURL:              str("PSP_DB_URL", "postgres://psp:psp@localhost:5432/psp?sslmode=disable"),
+		HTTPTimeout:        dur("PSP_HTTP_TIMEOUT", 15*time.Second),
+		WeatherTTL:         dur("PSP_WEATHER_TTL", 10*time.Minute),
+		AQTTL:              dur("PSP_AQ_TTL", 30*time.Minute),
+		GlobalTTL:          dur("PSP_GLOBAL_TTL", 15*time.Minute),
+		GridStep:           f64("PSP_GRID_STEP", 0.05),
+		SnapshotInterval:   dur("PSP_SNAPSHOT_INTERVAL", 15*time.Minute),
+		SeismicRadiusKm:    f64("PSP_SEISMIC_RADIUS_KM", 1000),
+		SeismicLimit:       int(f64("PSP_SEISMIC_LIMIT", 10)),
+		ForecastTTL:        dur("PSP_FORECAST_TTL", 30*time.Minute),
+		FIRMSKey:           str("PSP_FIRMS_KEY", ""),
+		FireRadiusKm:       f64("PSP_FIRE_RADIUS_KM", 500),
+		FireLimit:          int(f64("PSP_FIRE_LIMIT", 20)),
+		FireTTL:            dur("PSP_FIRE_TTL", 30*time.Minute),
+		OpenAQKey:          str("PSP_OPENAQ_KEY", ""),
+		OpenAQRadiusM:      int(f64("PSP_OPENAQ_RADIUS_M", 25000)),
+		SnapshotPoll:       dur("PSP_SNAPSHOT_POLL", 5*time.Minute),
+		SnapshotWorkers:    int(f64("PSP_SNAPSHOT_WORKERS", 8)),
+		RateRPS:            f64("PSP_RATE_RPS", 5),
+		RateBurst:          int(f64("PSP_RATE_BURST", 20)),
+		RetentionDays:      int(f64("PSP_RETENTION_DAYS", 0)),
+		ClimateTTL:         dur("PSP_CLIMATE_TTL", 24*time.Hour),
+		ClimateYears:       int(f64("PSP_CLIMATE_YEARS", 10)),
+		DigestTick:         dur("PSP_DIGEST_TICK", 1*time.Minute),
+		PprofAddr:          str("PSP_PPROF_ADDR", ""),
+		BackfillMaxDays:    int(f64("PSP_BACKFILL_MAX_DAYS", 92)),
+		AdminToken:         str("PSP_ADMIN_TOKEN", ""),
+		PublicURL:          strings.TrimRight(str("PSP_PUBLIC_URL", "https://psp.fq3.ru"), "/"),
+		YandexClientID:     str("PSP_YANDEX_CLIENT_ID", ""),
+		YandexClientSecret: str("PSP_YANDEX_CLIENT_SECRET", ""),
+		VKClientID:         str("PSP_VK_CLIENT_ID", ""),
+		VKClientSecret:     str("PSP_VK_CLIENT_SECRET", ""),
+		GoogleClientID:     str("PSP_GOOGLE_CLIENT_ID", ""),
+		GoogleClientSecret: str("PSP_GOOGLE_CLIENT_SECRET", ""),
 	}
 }
 

@@ -59,6 +59,10 @@ func (s *Server) backfill(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !u.LocationSet {
+		s.failUser(w, r, u, http.StatusBadRequest, "location_required")
+		return
+	}
 
 	days := s.backfillDays(w, r, u)
 	if days == 0 {

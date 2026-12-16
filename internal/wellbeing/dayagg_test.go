@@ -18,7 +18,7 @@ func TestAggFromConditionsFull(t *testing.T) {
 			Humidity:        80,
 			WindSpeed:       18,
 			UVIndex:         1.5,
-			Precipitation:    2,
+			Precipitation:   2,
 		},
 		AirQuality: &model.AirQuality{
 			EuropeanAQI: 40,
