@@ -43,6 +43,14 @@ type authStore interface {
 	UnlinkOAuth(ctx context.Context, userID int64, provider string) error
 	GetUserByOAuth(ctx context.Context, provider, providerUserID string) (*model.User, error)
 	GetOAuthProviders(ctx context.Context, userID int64) ([]string, error)
+	// admin-эндпоинты (admin_users.go): info/create/patch/password/rating-ы.
+	Ping(ctx context.Context) error
+	UpdateUserAdmin(ctx context.Context, id int64, patch store.AdminUserPatch) (*model.User, error)
+	UpsertRating(ctx context.Context, userID int64, value int, note string, ratedAt time.Time, ratedFor, tz string) (*model.Rating, error)
+	DeleteRating(ctx context.Context, userID, ratingID int64) error
+	ListUserStats(ctx context.Context) ([]store.UserStat, error)
+	UserStatByID(ctx context.Context, id int64) (*store.UserStat, error)
+	SetNotify(ctx context.Context, id int64, hour *int, webhook *string) error
 }
 
 // authStore возвращает хранилище для auth-хендлеров (в тестах — фейк).

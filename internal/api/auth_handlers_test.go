@@ -47,10 +47,13 @@ type fakeAuthStore struct {
 	links              map[string]fakeLink
 	flows              map[string]*store.OAuthFlow
 	pollIndex          map[string]string
+	ratings            map[int64][]*model.Rating
 	nextID             int64
+	nextRatingID       int64
 	deleteExpiredCalls int
 	createFlowErr      error
 	createUserErr      error
+	pingErr            error
 	// createUserHook вызывается в CreateUserWithAuth до проверки уникальности —
 	// позволяет смоделировать гонку (email заняли между чтением и вставкой).
 	createUserHook func(email string)
@@ -58,13 +61,15 @@ type fakeAuthStore struct {
 
 func newFakeAuthStore() *fakeAuthStore {
 	return &fakeAuthStore{
-		users:     make(map[int64]*model.User),
-		byToken:   make(map[string]int64),
-		byEmail:   make(map[string]int64),
-		links:     make(map[string]fakeLink),
-		flows:     make(map[string]*store.OAuthFlow),
-		pollIndex: make(map[string]string),
-		nextID:    1,
+		users:        make(map[int64]*model.User),
+		byToken:      make(map[string]int64),
+		byEmail:      make(map[string]int64),
+		links:        make(map[string]fakeLink),
+		flows:        make(map[string]*store.OAuthFlow),
+		pollIndex:    make(map[string]string),
+		ratings:      make(map[int64][]*model.Rating),
+		nextID:       1,
+		nextRatingID: 1,
 	}
 }
 
@@ -463,6 +468,199 @@ func (f *fakeAuthStore) GetOAuthProviders(_ context.Context, userID int64) ([]st
 	}
 	sort.Strings(provs)
 	return provs, nil
+}
+
+// --- admin-эндпоинты (admin_users.go) ---
+
+// Ping — имитация доступности БД (для GET /admin/info).
+func (f *fakeAuthStore) Ping(context.Context) error { return f.pingErr }
+
+// UpdateUserAdmin — та же семантика, что store.UpdateUserAdmin: поля patch
+// применяются точечно (nil — не трогать), email проверяется на уникальность,
+// пустой email/birth_date очищают значение.
+func (f *fakeAuthStore) UpdateUserAdmin(_ context.Context, id int64, p store.AdminUserPatch) (*model.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[id]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	// Уникальность email проверяется ДО любых мутаций — как атомарный UPDATE.
+	if p.Email != nil && *p.Email != "" {
+		e := normalizeEmail(*p.Email)
+		if other, exists := f.byEmail[e]; exists && other != id {
+			return nil, store.ErrEmailTaken
+		}
+	}
+	if p.Name != nil {
+		u.Name = *p.Name
+	}
+	if p.Email != nil {
+		old := normalizeEmail(u.Email)
+		if *p.Email == "" {
+			delete(f.byEmail, old)
+			u.Email = ""
+		} else {
+			e := normalizeEmail(*p.Email)
+			if old != "" && old != e {
+				delete(f.byEmail, old)
+			}
+			u.Email = e
+			f.byEmail[e] = id
+		}
+	}
+	if p.Locale != nil {
+		u.Locale = *p.Locale
+	}
+	if p.ClearLocation {
+		u.Latitude, u.Longitude, u.LocationSet = 0, 0, false
+	} else if p.Latitude != nil && p.Longitude != nil {
+		u.Latitude, u.Longitude, u.LocationSet = *p.Latitude, *p.Longitude, true
+	}
+	if p.Timezone != nil {
+		u.Timezone = *p.Timezone
+	}
+	if p.BirthDate != nil {
+		if *p.BirthDate == "" {
+			u.BirthDate = nil
+			u.SunSign = ""
+		} else {
+			bd := *p.BirthDate
+			u.BirthDate = &bd
+			u.SunSign = p.SunSign
+		}
+	}
+	if p.SetNotifyHour {
+		if p.NotifyHour == nil {
+			u.NotifyHour = nil
+		} else {
+			h := *p.NotifyHour
+			u.NotifyHour = &h
+		}
+	}
+	if p.SetWebhook {
+		if p.WebhookURL == nil {
+			u.WebhookURL = nil
+		} else {
+			w := *p.WebhookURL
+			u.WebhookURL = &w
+		}
+	}
+	u.UpdatedAt = time.Now().UTC()
+	cp := f.snapshotLocked(u)
+	return &cp, nil
+}
+
+// UpsertRating — одна оценка на местный день (upsert по (user_id, rated_on)),
+// как store.UpsertRating.
+func (f *fakeAuthStore) UpsertRating(_ context.Context, userID int64, value int, note string, ratedAt time.Time, ratedFor, tz string) (*model.Rating, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.users[userID]; !ok {
+		return nil, store.ErrNotFound
+	}
+	loc := time.UTC
+	if tz != "" {
+		if l, err := time.LoadLocation(tz); err == nil {
+			loc = l
+		}
+	}
+	ratedOn := ratedAt.In(loc).Format("2006-01-02")
+	if ratedFor == "" {
+		ratedFor = ratedOn
+	}
+	for _, rt := range f.ratings[userID] {
+		if rt.RatedOn == ratedOn {
+			rt.Value, rt.Note, rt.RatedAt, rt.RatedFor = value, note, ratedAt, ratedFor
+			cp := *rt
+			return &cp, nil
+		}
+	}
+	rt := &model.Rating{
+		ID: f.nextRatingID, UserID: userID, Value: value, Note: note,
+		RatedAt: ratedAt, RatedOn: ratedOn, RatedFor: ratedFor,
+	}
+	f.nextRatingID++
+	f.ratings[userID] = append(f.ratings[userID], rt)
+	cp := *rt
+	return &cp, nil
+}
+
+// DeleteRating — удаление оценки пользователя; нет такой/чужая → ErrNotFound.
+func (f *fakeAuthStore) DeleteRating(_ context.Context, userID, ratingID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	list := f.ratings[userID]
+	for i, rt := range list {
+		if rt.ID == ratingID {
+			f.ratings[userID] = append(list[:i], list[i+1:]...)
+			return nil
+		}
+	}
+	return store.ErrNotFound
+}
+
+// userStatLocked — пользователь + агрегаты (для GET /admin/users и /{id});
+// наблюдений в фейке нет, поэтому LastObsAt всегда nil.
+func (f *fakeAuthStore) userStatLocked(id int64) store.UserStat {
+	st := store.UserStat{User: f.snapshotLocked(f.users[id]), RatingsCount: int64(len(f.ratings[id]))}
+	for _, rt := range f.ratings[id] {
+		t := rt.RatedAt
+		if st.LastRatingAt == nil || t.After(*st.LastRatingAt) {
+			tt := t
+			st.LastRatingAt = &tt
+		}
+	}
+	return st
+}
+
+func (f *fakeAuthStore) ListUserStats(context.Context) ([]store.UserStat, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ids := make([]int64, 0, len(f.users))
+	for id := range f.users {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	out := make([]store.UserStat, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, f.userStatLocked(id))
+	}
+	return out, nil
+}
+
+func (f *fakeAuthStore) UserStatByID(_ context.Context, id int64) (*store.UserStat, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.users[id]; !ok {
+		return nil, store.ErrNotFound
+	}
+	st := f.userStatLocked(id)
+	return &st, nil
+}
+
+// SetNotify — перезапись часа и webhook дайджеста (как store.SetNotify).
+func (f *fakeAuthStore) SetNotify(_ context.Context, id int64, hour *int, webhook *string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[id]
+	if !ok {
+		return store.ErrNotFound
+	}
+	if hour == nil {
+		u.NotifyHour = nil
+	} else {
+		h := *hour
+		u.NotifyHour = &h
+	}
+	if webhook == nil {
+		u.WebhookURL = nil
+	} else {
+		w := *webhook
+		u.WebhookURL = &w
+	}
+	u.UpdatedAt = time.Now().UTC()
+	return nil
 }
 
 // ---------- HTTP/тестовые хелперы ----------

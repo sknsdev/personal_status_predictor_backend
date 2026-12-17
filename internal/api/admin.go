@@ -52,17 +52,18 @@ func (s *Server) adminUsers(w http.ResponseWriter, r *http.Request) {
 	if !s.adminAuth(w, r) {
 		return
 	}
-	items, err := s.store.ListUserStats(r.Context())
+	items, err := s.authStore().ListUserStats(r.Context())
 	if err != nil {
 		s.fail(w, r, http.StatusInternalServerError, "internal")
 		return
 	}
+	views := make([]adminUserStatView, len(items))
 	for i := range items {
-		items[i].ApiToken = ""
+		views[i] = newAdminUserStatView(&items[i])
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"count": len(items),
-		"items": items,
+		"count": len(views),
+		"items": views,
 	})
 }
 
@@ -76,7 +77,7 @@ func (s *Server) adminUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "invalid_id")
 		return
 	}
-	us, err := s.store.UserStatByID(r.Context(), id)
+	us, err := s.authStore().UserStatByID(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			s.fail(w, r, http.StatusNotFound, "user_not_found")
@@ -85,8 +86,7 @@ func (s *Server) adminUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusInternalServerError, "internal")
 		return
 	}
-	us.ApiToken = ""
-	writeJSON(w, http.StatusOK, us)
+	writeJSON(w, http.StatusOK, newAdminUserStatView(us))
 }
 
 // DELETE /api/v1/admin/users/{id} — удаление пользователя
@@ -148,7 +148,7 @@ func (s *Server) adminNotify(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "invalid_id")
 		return
 	}
-	u, err := s.store.GetUser(r.Context(), id)
+	u, err := s.authStore().GetUser(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			s.fail(w, r, http.StatusNotFound, "user_not_found")
@@ -161,16 +161,16 @@ func (s *Server) adminNotify(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.store.SetNotify(r.Context(), id, hour, webhook); err != nil {
+	if err := s.authStore().SetNotify(r.Context(), id, hour, webhook); err != nil {
 		s.fail(w, r, http.StatusInternalServerError, "internal")
 		return
 	}
-	updated, err := s.store.GetUser(r.Context(), id)
+	updated, err := s.authStore().GetUser(r.Context(), id)
 	if err != nil {
 		s.fail(w, r, http.StatusInternalServerError, "internal")
 		return
 	}
-	writeJSON(w, http.StatusOK, hideToken(updated))
+	writeJSON(w, http.StatusOK, newAdminUserView(updated))
 }
 
 // POST /api/v1/admin/users/{id}/backfill?days=N — заполнение истории
