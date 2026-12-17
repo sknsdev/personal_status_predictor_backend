@@ -89,6 +89,72 @@ func TestNoFiresNoSmoke(t *testing.T) {
 	}
 }
 
+// TestForecastAndLiveIndexAgreeOnDailyAggregates — индекс на завтра и live-индекс
+// в день наступления считаются по одним и тем же дневным агрегатам: спокойный
+// утренний срез не должен поднимать оценку относительно вчерашнего прогноза.
+func TestForecastAndLiveIndexAgreeOnDailyAggregates(t *testing.T) {
+	climate := &model.ClimateNormals{Month: 6, NormalTempC: 22, NormalPressure: 1012}
+	f := &model.ForecastDay{
+		ForecastWeather: &model.ForecastWeather{
+			TempMax: 30, TempMin: 16,
+			PressureMaxMSL: 1018, PressureMinMSL: 1008,
+			PrecipSum: 6, WindMax: 38, UVMax: 8,
+			HumidityMean: 78, DaylightSeconds: 15 * 3600,
+		},
+		AQForecast: &model.AQForecast{EAQI: 75, PM25: 45, PollenSum: 210},
+		KpAssumed:  4.5,
+	}
+	fi := ForecastDayIndex(f, climate)
+
+	live := &model.Conditions{
+		Climate: climate,
+		Weather: &model.Weather{
+			// мгновенный утренний срез спокойный, но день тот же
+			Temperature: 17, Humidity: 60, PressureMSL: 1011,
+			PressureTrend3h: 0.2, WindSpeed: 4, Precipitation: 0, UVIndex: 0.5,
+			TempMin: 16, TempMax: 30,
+			PressureMinMSL: 1008, PressureMaxMSL: 1018,
+			WindMax: 38, UVMax: 8, PrecipSum: 6, HumidityMean: 78,
+			DaylightSeconds: 15 * 3600,
+		},
+		AirQuality: &model.AirQuality{
+			EuropeanAQI: 30, PM25: 12, Pollen: map[string]float64{"grass": 20},
+			DayEAQI: 75, DayPM25: 45, DayPollenMax: 210,
+		},
+		SpaceWeather: &model.SpaceWeather{KpLatest: &model.KpIndex{Kp: 4.5}},
+	}
+	li := DayQualityIndex(live)
+
+	if fi.Score != li.Score {
+		t.Fatalf("forecast score %v != live score %v (factors forecast=%v live=%v)",
+			fi.Score, li.Score, fi.Factors, li.Factors)
+	}
+	if len(fi.Factors) == 0 {
+		t.Fatal("test day must produce penalties in both indices")
+	}
+}
+
+// TestLiveIndexFallsBackToInstantValues — старые снапшоты без дневных полей
+// продолжают считаться по мгновенному срезу.
+func TestLiveIndexFallsBackToInstantValues(t *testing.T) {
+	c := mkConditions()
+	c.Weather = &model.Weather{
+		Temperature: 20, PressureMSL: 1013, PressureTrend3h: 0.5,
+		Humidity: 55, WindSpeed: 5, UVIndex: 1, DaylightSeconds: 12 * 3600,
+	}
+	di := DayQualityIndex(c)
+	if di.Score != 100 || len(di.Factors) != 0 {
+		t.Fatalf("calm instant snapshot must score 100 without penalties, got %v %v", di.Score, di.Factors)
+	}
+	// дневные агрегаты делают день хуже — штрафы появляются
+	c.Weather.WindMax = 40
+	c.Weather.UVMax = 9
+	c.Weather.PrecipSum = 4
+	if got := DayQualityIndex(c).Score; got >= 100 {
+		t.Fatalf("daily aggregates must lower the score, got %v", got)
+	}
+}
+
 func TestBearingAndAngDiff(t *testing.T) {
 	if b := bearingDeg(55.75, 37.62, 56.75, 37.62); b < 359 && b > 1 {
 		t.Fatalf("bearing north = %v, want ~0", b)

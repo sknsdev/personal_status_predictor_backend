@@ -31,7 +31,8 @@ func (c *Client) FetchPastDays(ctx context.Context, lat, lon float64, days int) 
 	u := fmt.Sprintf(
 		"%s?latitude=%s&longitude=%s&past_days=%d"+
 			"&daily=weather_code,temperature_2m_max,temperature_2m_min,pressure_msl_max,pressure_msl_min,"+
-			"precipitation_sum,wind_speed_10m_max,uv_index_max,sunrise,sunset,daylight_duration"+
+			"precipitation_sum,wind_speed_10m_max,uv_index_max,relative_humidity_2m_mean,"+
+			"sunrise,sunset,daylight_duration"+
 			"&timezone=auto",
 		omForecastURL, fnum(lat), fnum(lon), days)
 
@@ -51,6 +52,7 @@ func (c *Client) FetchPastDays(ctx context.Context, lat, lon float64, days int) 
 			PrecipSum        []float64 `json:"precipitation_sum"`
 			WindMax          []float64 `json:"wind_speed_10m_max"`
 			UVMax            []float64 `json:"uv_index_max"`
+			HumidityMean     []float64 `json:"relative_humidity_2m_mean"`
 		} `json:"daily"`
 	}
 	if err := getJSON(ctx, c.http, u, &r); err != nil {
@@ -79,6 +81,8 @@ func (c *Client) FetchPastDays(ctx context.Context, lat, lon float64, days int) 
 		if i < len(r.Daily.WeatherCode) {
 			code = r.Daily.WeatherCode[i]
 		}
+		windMax, uvMax := f(r.Daily.WindMax), f(r.Daily.UVMax)
+		precipSum, humMean := f(r.Daily.PrecipSum), f(r.Daily.HumidityMean)
 		w := &model.Weather{
 			Timezone:        r.Timezone,
 			Time:            d + "T12:00",
@@ -86,10 +90,10 @@ func (c *Client) FetchPastDays(ctx context.Context, lat, lon float64, days int) 
 			ApparentTemp:    (tempMax + tempMin) / 2,
 			SurfacePressure: (pMax + pMin) / 2,
 			PressureMSL:     (pMax + pMin) / 2,
-			WindSpeed:       f(r.Daily.WindMax),
-			Precipitation:   f(r.Daily.PrecipSum),
+			WindSpeed:       windMax,
+			Precipitation:   precipSum,
 			WeatherCode:     code,
-			UVIndex:         f(r.Daily.UVMax),
+			UVIndex:         uvMax,
 			Sunrise:         str(r.Daily.Sunrise),
 			Sunset:          str(r.Daily.Sunset),
 			DaylightSeconds: f(r.Daily.DaylightDuration),
@@ -97,6 +101,11 @@ func (c *Client) FetchPastDays(ctx context.Context, lat, lon float64, days int) 
 			TempMax:         tempMax,
 			PressureMinMSL:  pMin,
 			PressureMaxMSL:  pMax,
+			WindMax:         windMax,
+			UVMax:           uvMax,
+			PrecipSum:       precipSum,
+			HumidityMean:    humMean,
+			Humidity:        humMean,
 		}
 		out = append(out, DayWeather{Date: d, Weather: w})
 	}

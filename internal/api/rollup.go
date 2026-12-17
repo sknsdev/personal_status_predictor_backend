@@ -330,11 +330,17 @@ func dayIndexFromRollup(r *store.DayRollup, climate *model.ClimateNormals) *mode
 			TempMin:         r.TempMin,
 			TempMax:         r.TempMax,
 			Humidity:        r.HumidityMean,
+			HumidityMean:    r.HumidityMean,
 			WindSpeed:       r.WindMax,
+			WindMax:         r.WindMax,
 			Precipitation:   r.PrecipSum,
+			PrecipSum:       r.PrecipSum,
 			PressureMSL:     r.PressureMean,
+			PressureMinMSL:  r.PressureMin,
+			PressureMaxMSL:  r.PressureMax,
 			PressureTrend3h: (r.PressureMax - r.PressureMin) / 2,
 			UVIndex:         r.UVMax,
+			UVMax:           r.UVMax,
 			DaylightSeconds: r.DaylightH * 3600,
 		}
 	}

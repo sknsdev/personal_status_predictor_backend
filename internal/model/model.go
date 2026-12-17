@@ -57,6 +57,13 @@ type Weather struct {
 	TempMax         float64 `json:"temp_max_c"`
 	PressureMinMSL  float64 `json:"pressure_msl_min_hpa"`
 	PressureMaxMSL  float64 `json:"pressure_msl_max_hpa"`
+	// Дневные агрегаты за сегодня (Open-Meteo daily) — те же величины,
+	// что несёт ForecastWeather: по ним считается индекс качества дня,
+	// чтобы он не расходился с прогнозом «на завтра» и не прыгал в течение дня.
+	WindMax      float64 `json:"wind_max_kmh"`
+	UVMax        float64 `json:"uv_index_max"`
+	PrecipSum    float64 `json:"precipitation_sum_mm"`
+	HumidityMean float64 `json:"humidity_mean_pct"`
 }
 
 // AirQuality — качество воздуха и пыльца (Open-Meteo / CAMS).
@@ -71,6 +78,12 @@ type AirQuality struct {
 	CO          float64            `json:"carbon_monoxide"`
 	Dust        float64            `json:"dust"`
 	Pollen      map[string]float64 `json:"pollen,omitempty"` // только ненулевые: alder/birch/grass/ragweed
+	// Дневные агрегаты за сегодня: средние EAQI/PM2.5 за сутки и максимум
+	// пыльцы за час — зеркалят AQForecast и используются индексом качества дня
+	// (текущий час оставлен в полях выше для отображения «сейчас»).
+	DayEAQI      float64 `json:"day_eaqi,omitempty"`
+	DayPM25      float64 `json:"day_pm25,omitempty"`
+	DayPollenMax float64 `json:"day_pollen_max,omitempty"`
 }
 
 // IPGField — одна метрика ФГБУ «ИПГ» (Росгидромет).
@@ -283,6 +296,7 @@ type ForecastWeather struct {
 	PrecipSum       float64 `json:"precipitation_sum_mm"`
 	WindMax         float64 `json:"wind_max_kmh"`
 	UVMax           float64 `json:"uv_index_max"`
+	HumidityMean    float64 `json:"humidity_mean_pct"`
 	Sunrise         string  `json:"sunrise"`
 	Sunset          string  `json:"sunset"`
 	DaylightSeconds float64 `json:"daylight_seconds"`

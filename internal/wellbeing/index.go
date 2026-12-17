@@ -105,6 +105,13 @@ func coreIndex(v coreVals) *model.DayIndex {
 
 // DayQualityIndex — индекс качества дня из текущих условий.
 // Независим от полноты ответа: отсутствующий блок просто не даёт штрафов.
+//
+// Индекс — про день, а не про текущий час: везде, где есть дневные агрегаты
+// (средние/крайние значения за сутки), берём их — те же, по которым считает
+// ForecastDayIndex и дневной rollup. Иначе прогноз на завтра (по дневным
+// максимумам/суммам) и live-индекс при наступлении дня (по утреннему срезу)
+// расходятся на десятки пунктов. Старые/неполные снапшоты без дневных полей
+// деградируют к мгновенным значениям.
 func DayQualityIndex(c *model.Conditions) *model.DayIndex {
 	if c == nil {
 		return nil
@@ -114,14 +121,30 @@ func DayQualityIndex(c *model.Conditions) *model.DayIndex {
 		w := c.Weather
 		v.pressureMSL = w.PressureMSL
 		v.trendAbs = math.Abs(w.PressureTrend3h)
+		if w.PressureMinMSL != 0 && w.PressureMaxMSL != 0 {
+			v.pressureMSL = (w.PressureMinMSL + w.PressureMaxMSL) / 2
+			v.trendAbs = (w.PressureMaxMSL - w.PressureMinMSL) * 0.5
+		}
 		v.tempMean = w.Temperature
 		if w.TempMax != 0 || w.TempMin != 0 {
 			v.tempMean = (w.TempMax + w.TempMin) / 2
 		}
 		v.humidity = w.Humidity
+		if w.HumidityMean > 0 {
+			v.humidity = w.HumidityMean
+		}
 		v.wind = w.WindSpeed
+		if w.WindMax > 0 {
+			v.wind = w.WindMax
+		}
 		v.precip = w.Precipitation
+		if w.PrecipSum > 0 {
+			v.precip = w.PrecipSum
+		}
 		v.uv = w.UVIndex
+		if w.UVMax > 0 {
+			v.uv = w.UVMax
+		}
 		v.daylightH = w.DaylightSeconds / 3600
 	}
 	if c.AirQuality != nil {
@@ -129,6 +152,15 @@ func DayQualityIndex(c *model.Conditions) *model.DayIndex {
 		v.pm25 = c.AirQuality.PM25
 		for _, p := range c.AirQuality.Pollen {
 			v.pollen += p
+		}
+		if c.AirQuality.DayEAQI > 0 {
+			v.eaqi = c.AirQuality.DayEAQI
+		}
+		if c.AirQuality.DayPM25 > 0 {
+			v.pm25 = c.AirQuality.DayPM25
+		}
+		if c.AirQuality.DayPollenMax > 0 {
+			v.pollen = c.AirQuality.DayPollenMax
 		}
 	}
 	if c.SpaceWeather != nil {
@@ -231,6 +263,7 @@ func ForecastDayIndex(f *model.ForecastDay, climate *model.ClimateNormals) *mode
 		v.pressureMSL = (w.PressureMaxMSL + w.PressureMinMSL) / 2
 		v.trendAbs = (w.PressureMaxMSL - w.PressureMinMSL) * 0.5 // внутрисуточная изменчивость
 		v.tempMean = (w.TempMax + w.TempMin) / 2
+		v.humidity = w.HumidityMean
 		v.precip = w.PrecipSum
 		v.wind = w.WindMax
 		v.uv = w.UVMax

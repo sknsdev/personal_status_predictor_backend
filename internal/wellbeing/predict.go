@@ -73,9 +73,21 @@ func FeaturesFromConditions(c *model.Conditions) []float64 {
 			tempMean = (w.TempMax + w.TempMin) / 2
 		}
 		pressure = w.PressureMSL
+		if w.PressureMinMSL != 0 && w.PressureMaxMSL != 0 {
+			pressure = (w.PressureMinMSL + w.PressureMaxMSL) / 2
+		}
 		precip = w.Precipitation
+		if w.PrecipSum > 0 {
+			precip = w.PrecipSum
+		}
 		wind = w.WindSpeed
+		if w.WindMax > 0 {
+			wind = w.WindMax
+		}
 		uv = w.UVIndex
+		if w.UVMax > 0 {
+			uv = w.UVMax
+		}
 		daylightH = w.DaylightSeconds / 3600
 	}
 	var eaqi, pm25, pollen float64
@@ -84,6 +96,15 @@ func FeaturesFromConditions(c *model.Conditions) []float64 {
 		pm25 = c.AirQuality.PM25
 		for _, p := range c.AirQuality.Pollen {
 			pollen += p
+		}
+		if c.AirQuality.DayEAQI > 0 {
+			eaqi = c.AirQuality.DayEAQI
+		}
+		if c.AirQuality.DayPM25 > 0 {
+			pm25 = c.AirQuality.DayPM25
+		}
+		if c.AirQuality.DayPollenMax > 0 {
+			pollen = c.AirQuality.DayPollenMax
 		}
 	}
 	var kp float64

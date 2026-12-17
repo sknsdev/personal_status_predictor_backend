@@ -13,7 +13,8 @@ func (c *Client) FetchWeatherForecast(ctx context.Context, lat, lon float64) (*m
 	u := fmt.Sprintf(
 		"%s?latitude=%s&longitude=%s"+
 			"&daily=temperature_2m_max,temperature_2m_min,pressure_msl_max,pressure_msl_min,"+
-			"precipitation_sum,wind_speed_10m_max,uv_index_max,sunrise,sunset,daylight_duration"+
+			"precipitation_sum,wind_speed_10m_max,uv_index_max,relative_humidity_2m_mean,"+
+			"sunrise,sunset,daylight_duration"+
 			"&forecast_days=2&timezone=auto",
 		omForecastURL, fnum(lat), fnum(lon))
 
@@ -31,6 +32,7 @@ func (c *Client) FetchWeatherForecast(ctx context.Context, lat, lon float64) (*m
 			PrecipSum        []float64 `json:"precipitation_sum"`
 			WindMax          []float64 `json:"wind_speed_10m_max"`
 			UVMax            []float64 `json:"uv_index_max"`
+			HumidityMean     []float64 `json:"relative_humidity_2m_mean"`
 		} `json:"daily"`
 	}
 	if err := getJSON(ctx, c.http, u, &r); err != nil {
@@ -66,6 +68,7 @@ func (c *Client) FetchWeatherForecast(ctx context.Context, lat, lon float64) (*m
 			PrecipSum:       at(r.Daily.PrecipSum),
 			WindMax:         at(r.Daily.WindMax),
 			UVMax:           at(r.Daily.UVMax),
+			HumidityMean:    at(r.Daily.HumidityMean),
 			Sunrise:         str(r.Daily.Sunrise),
 			Sunset:          str(r.Daily.Sunset),
 			DaylightSeconds: at(r.Daily.DaylightDuration),

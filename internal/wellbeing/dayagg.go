@@ -33,12 +33,34 @@ func AggFromConditions(c *model.Conditions) DayAgg {
 		a.UV = w.UVIndex
 		a.Wind = w.WindSpeed
 		a.Precip = w.Precipitation
+		// дневные агрегаты — те же, что в rollup и прогнозе (см. DayQualityIndex)
+		if w.HumidityMean > 0 {
+			a.Humidity = w.HumidityMean
+		}
+		if w.UVMax > 0 {
+			a.UV = w.UVMax
+		}
+		if w.WindMax > 0 {
+			a.Wind = w.WindMax
+		}
+		if w.PrecipSum > 0 {
+			a.Precip = w.PrecipSum
+		}
 	}
 	if c.AirQuality != nil {
 		a.EAQI = c.AirQuality.EuropeanAQI
 		a.PM25 = c.AirQuality.PM25
 		for _, p := range c.AirQuality.Pollen {
 			a.Pollen += p
+		}
+		if c.AirQuality.DayEAQI > 0 {
+			a.EAQI = c.AirQuality.DayEAQI
+		}
+		if c.AirQuality.DayPM25 > 0 {
+			a.PM25 = c.AirQuality.DayPM25
+		}
+		if c.AirQuality.DayPollenMax > 0 {
+			a.Pollen = c.AirQuality.DayPollenMax
 		}
 	}
 	if c.SpaceWeather != nil {
@@ -71,6 +93,7 @@ func AggFromForecastDay(f *model.ForecastDay) DayAgg {
 		a.UV = w.UVMax
 		a.Wind = w.WindMax
 		a.Precip = w.PrecipSum
+		a.Humidity = w.HumidityMean
 	}
 	if f.AQForecast != nil {
 		a.EAQI = f.AQForecast.EAQI
@@ -78,6 +101,8 @@ func AggFromForecastDay(f *model.ForecastDay) DayAgg {
 		a.Pollen = f.AQForecast.PollenSum
 	}
 	a.Kp = f.KpAssumed
-	a.Humidity = 50
+	if a.Humidity == 0 {
+		a.Humidity = 50 // влажность в прогнозе недоступна — нейтральные 50%
+	}
 	return a
 }

@@ -18,7 +18,8 @@ func (c *Client) FetchWeather(ctx context.Context, lat, lon float64) (*model.Wea
 			"&current=temperature_2m,relative_humidity_2m,apparent_temperature,surface_pressure,pressure_msl,"+
 			"wind_speed_10m,wind_gusts_10m,wind_direction_10m,cloud_cover,precipitation,weather_code,uv_index"+
 			"&hourly=surface_pressure"+
-			"&daily=sunrise,sunset,daylight_duration,temperature_2m_max,temperature_2m_min,pressure_msl_max,pressure_msl_min"+
+			"&daily=sunrise,sunset,daylight_duration,temperature_2m_max,temperature_2m_min,"+
+			"pressure_msl_max,pressure_msl_min,precipitation_sum,wind_speed_10m_max,uv_index_max,relative_humidity_2m_mean"+
 			"&past_days=1&forecast_days=2&timezone=auto",
 		omForecastURL, fnum(lat), fnum(lon))
 
@@ -53,6 +54,10 @@ func (c *Client) FetchWeather(ctx context.Context, lat, lon float64) (*model.Wea
 			TempMin          []float64 `json:"temperature_2m_min"`
 			PressureMax      []float64 `json:"pressure_msl_max"`
 			PressureMin      []float64 `json:"pressure_msl_min"`
+			PrecipSum        []float64 `json:"precipitation_sum"`
+			WindMax          []float64 `json:"wind_speed_10m_max"`
+			UVMax            []float64 `json:"uv_index_max"`
+			HumidityMean     []float64 `json:"relative_humidity_2m_mean"`
 		} `json:"daily"`
 	}
 	if err := getJSON(ctx, c.http, u, &r); err != nil {
@@ -102,6 +107,18 @@ func (c *Client) FetchWeather(ctx context.Context, lat, lon float64) (*model.Wea
 			if i < len(r.Daily.PressureMax) {
 				w.PressureMaxMSL = r.Daily.PressureMax[i]
 				w.PressureMinMSL = r.Daily.PressureMin[i]
+			}
+			if i < len(r.Daily.PrecipSum) {
+				w.PrecipSum = r.Daily.PrecipSum[i]
+			}
+			if i < len(r.Daily.WindMax) {
+				w.WindMax = r.Daily.WindMax[i]
+			}
+			if i < len(r.Daily.UVMax) {
+				w.UVMax = r.Daily.UVMax[i]
+			}
+			if i < len(r.Daily.HumidityMean) {
+				w.HumidityMean = r.Daily.HumidityMean[i]
 			}
 			break
 		}

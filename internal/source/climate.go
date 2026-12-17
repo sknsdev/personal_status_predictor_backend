@@ -43,13 +43,17 @@ func (c *Client) FetchClimateNormals(ctx context.Context, lat, lon float64, year
 	if today := now.Format("2006-01-02"); today < endDate {
 		endDate = today
 	}
-	url := fmt.Sprintf("%s?latitude=%s&longitude=%s&start_date=%04d-01-01&end_date=%s&daily=temperature_2m_mean,surface_pressure_mean&timezone=UTC",
+	// pressure_msl_mean, а не surface_pressure_mean: индекс качества дня
+	// сравнивает норму с давлением, приведённым к уровню моря (PressureMSL
+	// и pressure_msl_* в прогнозе). Для точки выше уровня моря поверхностное
+	// давление занижено на ~10-15 гПа и давало бы ложное отклонение.
+	url := fmt.Sprintf("%s?latitude=%s&longitude=%s&start_date=%04d-01-01&end_date=%s&daily=temperature_2m_mean,pressure_msl_mean&timezone=UTC",
 		climateArchiveURL, fnum(lat), fnum(lon), startYear, endDate)
 	var r struct {
 		Daily struct {
 			Time            []string  `json:"time"`
 			TemperatureMean []float64 `json:"temperature_2m_mean"`
-			SurfacePressure []float64 `json:"surface_pressure_mean"`
+			PressureMSL     []float64 `json:"pressure_msl_mean"`
 		} `json:"daily"`
 	}
 	if err := getJSON(ctx, c.http, url, &r); err != nil {
@@ -72,8 +76,8 @@ func (c *Client) FetchClimateNormals(ctx context.Context, lat, lon float64, year
 			sumT += r.Daily.TemperatureMean[i]
 			nT++
 		}
-		if i < len(r.Daily.SurfacePressure) && !math.IsNaN(r.Daily.SurfacePressure[i]) {
-			sumP += r.Daily.SurfacePressure[i]
+		if i < len(r.Daily.PressureMSL) && !math.IsNaN(r.Daily.PressureMSL[i]) {
+			sumP += r.Daily.PressureMSL[i]
 			nP++
 		}
 	}

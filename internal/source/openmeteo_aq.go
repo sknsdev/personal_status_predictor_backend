@@ -67,6 +67,34 @@ func (c *Client) FetchAirQuality(ctx context.Context, lat, lon float64) (*model.
 		Dust:        at(r.Hourly.Dust),
 	}
 
+	// дневные агрегаты за сегодня — те же величины, что считает FetchAQForecast
+	// на завтра: средние EAQI/PM2.5 и максимум суммы пыльцы за час. Индекс
+	// качества дня опирается на них, а не на текущий час, иначе утренний
+	// «чистый» срез резко расходится с прогнозом накануне.
+	today := nowN.Format("2006-01-02")
+	var (
+		dayEAQISum, dayPM25Sum, dayPollenMax float64
+		dayN                                 int
+	)
+	for i, ts := range r.Hourly.Time {
+		if len(ts) < 10 || ts[:10] != today {
+			continue
+		}
+		dayN++
+		dayEAQISum += atOr(r.Hourly.EuropeanAQI, i)
+		dayPM25Sum += atOr(r.Hourly.PM25, i)
+		pollen := atOr(r.Hourly.AlderPollen, i) + atOr(r.Hourly.BirchPollen, i) +
+			atOr(r.Hourly.GrassPollen, i) + atOr(r.Hourly.RagweedPollen, i)
+		if pollen > dayPollenMax {
+			dayPollenMax = pollen
+		}
+	}
+	if dayN > 0 {
+		aq.DayEAQI = dayEAQISum / float64(dayN)
+		aq.DayPM25 = dayPM25Sum / float64(dayN)
+		aq.DayPollenMax = dayPollenMax
+	}
+
 	// пыльца: включаем только ненулевые типы (вне сезона поле пустое)
 	pollen := map[string]float64{
 		"alder":   at(r.Hourly.AlderPollen),
