@@ -60,19 +60,12 @@ func (s *Server) maybeSnapshot(ctx context.Context, userID int64, lat, lon float
 	}
 }
 
-// attachPersonal — персональный блок индекса дня: астро-дельта (при
-// наличии даты рождения) + личная ML-поправка (остаточная регрессия на
-// отклонениях от персональных норм — без даты рождения тоже работает).
-// Ошибки не ломают ответ: битая дата или отсутствие астро-данных —
-// соответствующее слагаемое просто опускается.
+// attachPersonal добавляет справочные данные и отдельную физическую оценку.
 func (s *Server) attachPersonal(ctx context.Context, u *model.User, conds *model.Conditions) {
-	if u == nil {
+	if u == nil || conds.DayIndex == nil {
 		return
 	}
-	var dayIndex float64
-	if conds.DayIndex != nil {
-		dayIndex = conds.DayIndex.Score
-	}
+	dayIndex := conds.DayIndex.Score
 	var p *model.Personal
 	if u.BirthDate != nil && conds.Astro != nil {
 		if ap, err := astro.PersonalFor(*u.BirthDate, dayIndex, conds.Astro); err == nil {
@@ -169,7 +162,7 @@ func (s *Server) forecast(w http.ResponseWriter, r *http.Request) {
 // forecastCore — сборка ответа прогноза (общее для пользовательского
 // и админского маршрутов): обучающие пары → ridge → предсказание.
 func (s *Server) forecastCore(ctx context.Context, u *model.User) (map[string]any, error) {
-	// обучающие пары: оценки + ближайшие снапшоты условий
+	// обучающие пары: оценки + снимки за соответствующие местные даты
 	raw, err := s.store.TrainingSamples(ctx, u.ID)
 	if err != nil {
 		return nil, err
@@ -181,6 +174,7 @@ func (s *Server) forecastCore(ctx context.Context, u *model.User) (map[string]an
 			continue // битый снапшот — пропускаем
 		}
 		samples = append(samples, wellbeing.TrainSample{
+			Day: smp.Day, Submitted: smp.Submitted,
 			X: wellbeing.FeaturesFromConditions(&c),
 			Y: float64(smp.Value),
 		})
@@ -194,9 +188,16 @@ func (s *Server) forecastCore(ctx context.Context, u *model.User) (map[string]an
 		f.DayIndex = wellbeing.ForecastDayIndex(f, nil)
 	}
 
+	if f.DayIndex == nil {
+		return nil, errForecastSource
+	}
 	tomorrowIndex := f.DayIndex.Score
 	pred, info := wellbeing.Predict(samples, wellbeing.FeaturesFromForecast(f), tomorrowIndex)
 
+	info.Replay = wellbeing.Replay(samples)
+	if f.DayIndex.Coverage < 80 {
+		pred.Confidence = "very_low"
+	}
 	resp := map[string]any{
 		"user_id":      u.ID,
 		"generated_at": time.Now().UTC(),
@@ -205,7 +206,7 @@ func (s *Server) forecastCore(ctx context.Context, u *model.User) (map[string]an
 		"tomorrow":     f,
 	}
 
-	// персональный прогноз на завтра: астро-дельта + ML-поправка
+	// персональный прогноз на завтра: личная ML-поправка
 	// к нормам (те же модели, что и в live personal-блоке).
 	if p := s.forecastPersonal(ctx, u, f, tomorrowIndex); p != nil {
 		resp["personal"] = p

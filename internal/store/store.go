@@ -629,8 +629,12 @@ func (s *Store) TrainingResiduals(ctx context.Context, userID int64) ([]Residual
 		 COALESCE(d.precip_sum,0), COALESCE(d.eaqi_mean,0), COALESCE(d.pm25_mean,0),
 		 COALESCE(d.pollen_max,0), COALESCE(d.kp_max,0), COALESCE(d.daylight_h,0),
 		 d.day_index, r.value
-		 FROM ratings r
-		 JOIN day_conditions d ON d.user_id = r.user_id AND d.local_day = r.rated_for
+		 FROM (
+             SELECT DISTINCT ON (rated_for) user_id, rated_for, value
+             FROM ratings WHERE user_id = $1
+             ORDER BY rated_for, rated_at DESC, id DESC
+         ) r
+         JOIN day_conditions d ON d.user_id = r.user_id AND d.local_day = r.rated_for
 		 WHERE r.user_id = $1 AND d.n_obs >= 4
 		 ORDER BY d.local_day`, userID)
 	if err != nil {
@@ -651,31 +655,33 @@ func (s *Store) TrainingResiduals(ctx context.Context, userID int64) ([]Residual
 	return out, rows.Err()
 }
 
-// TrainSample — оценка + ближайший снапшот условий (обучающая пара).
+// TrainSample — оценка + дневной снапшот условий (обучающая пара).
 type TrainSample struct {
-	Value   int
-	Payload []byte // JSON Conditions
+	Day, Submitted string
+	Value          int
+	Payload        []byte // JSON Conditions
 }
 
 // TrainingSamples — все обучающие пары пользователя: каждая оценка
-// соединяется с ближайшим (±6 ч) снапшотом условий из observations.
-// Узкое окно не даёт сцепить оценку «за сегодня» со вчерашним днём
-// (при редких снапшотах ±24 ч могли переметками).
+// соединяется с последним снимком погоды за местную дату rated_for.
 func (s *Store) TrainingSamples(ctx context.Context, userID int64) ([]TrainSample, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT r.value, obs.payload
-		 FROM ratings r
-		 JOIN LATERAL (
-		     SELECT o.payload
-		     FROM observations o
-		     WHERE o.user_id = r.user_id
-		       AND o.observed_at BETWEEN r.rated_at - interval '6 hours'
-		                              AND r.rated_at + interval '6 hours'
-		     ORDER BY abs(extract(epoch FROM (o.observed_at - r.rated_at)))
-		     LIMIT 1
-		 ) obs ON true
-		 WHERE r.user_id = $1
-		 ORDER BY r.rated_at`, userID)
+		`SELECT r.value, obs.payload, to_char(r.rated_for,'YYYY-MM-DD'), to_char(r.rated_on,'YYYY-MM-DD')
+         FROM (
+             SELECT DISTINCT ON (rated_for) user_id, value, rated_for, rated_on
+             FROM ratings WHERE user_id=$1 AND rated_for IS NOT NULL
+             ORDER BY rated_for, rated_at DESC, id DESC
+         ) r
+         JOIN users u ON u.id=r.user_id
+         JOIN LATERAL (
+             SELECT o.payload FROM observations o
+             WHERE o.user_id=r.user_id
+               AND o.observed_at >= (r.rated_for::timestamp AT TIME ZONE u.timezone)
+               AND o.observed_at < ((r.rated_for+1)::timestamp AT TIME ZONE u.timezone)
+               AND jsonb_typeof(o.payload->'weather')='object'
+             ORDER BY o.observed_at DESC LIMIT 1
+         ) obs ON true
+         ORDER BY r.rated_for`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -683,7 +689,7 @@ func (s *Store) TrainingSamples(ctx context.Context, userID int64) ([]TrainSampl
 	out := make([]TrainSample, 0, 8)
 	for rows.Next() {
 		var smp TrainSample
-		if err := rows.Scan(&smp.Value, &smp.Payload); err != nil {
+		if err := rows.Scan(&smp.Value, &smp.Payload, &smp.Day, &smp.Submitted); err != nil {
 			return nil, err
 		}
 		out = append(out, smp)

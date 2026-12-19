@@ -77,7 +77,7 @@ func TestApplyMLIndividualSensitivity(t *testing.T) {
 	// nil-модель — безопасный ноль, блок не ломается
 	pNil := &model.Personal{Delta: 2, PersonalDayIndex: 72}
 	applyML(pNil, 70, nil, xHigh)
-	if pNil.MlDelta != 0 || pNil.Delta != 2 || pNil.PersonalDayIndex != 72 {
-		t.Fatalf("nil-модель не должна менять блок: %+v", pNil)
+	if pNil.MlDelta != 0 || pNil.Delta != 0 || pNil.PersonalDayIndex != 70 {
+		t.Fatalf("астрология не должна менять физический индекс: %+v", pNil)
 	}
 }

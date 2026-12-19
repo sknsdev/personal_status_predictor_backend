@@ -1308,9 +1308,29 @@ components:
         longitude: { type: number }
         timezone: { type: string }
 
+    Exposure:
+      type: object
+      properties:
+        apparent_mean_c: { type: number }
+        apparent_peak_c: { type: number }
+        night_mean_c: { type: number }
+        sunshine_hours: { type: number }
+        cloud_pct: { type: number }
+        rain_hours: { type: number }
+        gust_kmh: { type: number }
+        fog_hours: { type: number }
+        pressure_known: { type: boolean }
+        change_known: { type: boolean }
+        pressure_changes_hpa:
+          type: array
+          description: Максимальные абсолютные перепады за 3, 6, 12 и 24 часа
+          items: { type: number }
+        temp_change_c: { type: number }
+        prior_stress_days: { type: integer }
     Weather:
       type: object
       properties:
+        exposure: { $ref: "#/components/schemas/Exposure" }
         timezone: { type: string }
         time: { type: string }
         temperature_c: { type: number }
@@ -1331,6 +1351,7 @@ components:
         sunrise: { type: string }
         sunset: { type: string }
         daylight_seconds: { type: number }
+        daylight_known: { type: boolean, description: "Нулевое значение подтверждено источником при true." }
         temp_min_c: { type: number }
         temp_max_c: { type: number }
         pressure_msl_min_hpa: { type: number }
@@ -1453,6 +1474,11 @@ components:
     DayIndex:
       type: object
       properties:
+        components:
+          type: object
+          additionalProperties: { type: number, minimum: 0, maximum: 100 }
+        coverage: { type: number, minimum: 0, maximum: 100, description: Сумма весов доступных групп }
+        band: { type: string, enum: [extreme, very_poor, poor, adverse, fair, normal, good, very_good, excellent] }
         score: { type: number, minimum: 0, maximum: 100 }
         factors:
           type: array
@@ -1530,9 +1556,9 @@ components:
           description: Транзитные аспекты к натальному Солнцу (b = "Sun"), орбис 6°
           items: { $ref: "#/components/schemas/AstroAspect" }
         moon_harmony: { type: string, enum: [harmonious, tense], description: Стихия Луны vs стихия натального Солнца }
-        delta: { type: number, description: "Итоговое смещение (астро + ml), в пределах [-20, +15]" }
+        delta: { type: number, description: "Фактическая личная поправка без астрологии" }
         personal_day_index: { type: number, minimum: 0, maximum: 100, description: clamp(day_index + delta) }
-        ml_delta: { type: number, description: "Личная ML-поправка: индивидуальная чувствительность к отклонениям от норм (давление/температура/воздух/геомагнитика), clamp [-15, +10]" }
+        ml_delta: { type: number, description: "Личная ML-поправка: индивидуальная чувствительность к отклонениям от норм (давление/температура/воздух/геомагнитика), до ограничения итоговой оценки шкалой 0–100" }
         ml_samples: { type: integer, description: "Число обучающих пар «оценка ↔ её день» (гейт n_obs >= 4)" }
         ml_confidence: { type: string, enum: [none, low, medium, high], description: "Доверие: none < 8 пар или Trust=0; растёт с n и hold-out R²" }
         norm_mode: { type: string, enum: [default, climate, blended, personal], description: "Норма давления для отклонений: personal (медиана 30 дней) / blended / climate" }
@@ -1551,7 +1577,10 @@ components:
       properties:
         location: { $ref: "#/components/schemas/Location" }
         fetched_at: { type: string, format: date-time }
-        day_index: { $ref: "#/components/schemas/DayIndex" }
+        day_index:
+          oneOf:
+            - $ref: "#/components/schemas/DayIndex"
+            - type: "null"
         personal: { $ref: "#/components/schemas/Personal" }
 
     Prediction:
@@ -1566,6 +1595,21 @@ components:
     ModelInfo:
       type: object
       properties:
+        historical_replay:
+          type: object
+          description: Проверка на последних 30 датах по фактическим условиям и ранее поданным оценкам
+          properties:
+            days: { type: integer }
+            bad_days: { type: integer }
+            changes: { type: integer }
+            mae: { type: number }
+            bias: { type: number }
+            baseline_mae: { type: number }
+            bad_day_recall: { type: [number, "null"] }
+            bad_day_above_75: { type: [number, "null"] }
+            direction_accuracy: { type: [number, "null"] }
+            relative_gain: { type: [number, "null"] }
+            meets_targets: { type: object, additionalProperties: { type: boolean } }
         samples: { type: integer, description: Число обучающих пар }
         r2: { type: number, description: Hold-out R² (только при ≥12 оценках) }
         mae: { type: number, description: Средняя ошибка на отложенных оценках }
@@ -1579,6 +1623,7 @@ components:
     ForecastWeather:
       type: object
       properties:
+        exposure: { $ref: "#/components/schemas/Exposure" }
         date: { type: string, description: YYYY-MM-DD }
         temp_max_c: { type: number }
         temp_min_c: { type: number }
@@ -1590,6 +1635,7 @@ components:
         sunrise: { type: string }
         sunset: { type: string }
         daylight_seconds: { type: number }
+        daylight_known: { type: boolean, description: "Нулевое значение подтверждено источником при true." }
 
     AQForecast:
       type: object
@@ -1618,7 +1664,7 @@ components:
         prediction: { $ref: "#/components/schemas/Prediction" }
         model: { $ref: "#/components/schemas/ModelInfo" }
         tomorrow: { $ref: "#/components/schemas/ForecastDay" }
-        personal: { $ref: "#/components/schemas/Personal", description: Персональный блок для завтрашнего дня (астро-транзиты + ML к нормам) }
+        personal: { $ref: "#/components/schemas/Personal", description: Личная оценка на завтра и справочные сведения }
 
     ProfileFactor:
       type: object

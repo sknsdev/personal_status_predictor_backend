@@ -163,3 +163,54 @@ func TestBearingAndAngDiff(t *testing.T) {
 		t.Fatalf("angDiff(10,350) = %v, want 20", d)
 	}
 }
+
+func TestMissingWeatherPenalties(t *testing.T) {
+	if DayQualityIndex(&model.Conditions{}) != nil {
+		t.Fatal("empty snapshot must not get a score")
+	}
+	climate := &model.ClimateNormals{NormalTempC: 28, NormalPressure: 1013}
+	if ForecastDayIndex(&model.ForecastDay{KpAssumed: 5}, climate) != nil {
+		t.Fatal("Kp alone cannot determine physical condition")
+	}
+	for name, di := range map[string]*model.DayIndex{
+		"only AQ": DayQualityIndex(&model.Conditions{Climate: climate, AirQuality: &model.AirQuality{EuropeanAQI: 60}}),
+
+		"partial pressure": ForecastDayIndex(&model.ForecastDay{ForecastWeather: &model.ForecastWeather{TempMin: 15, TempMax: 25, PressureMaxMSL: 1018}}, nil),
+	} {
+		want := map[string]float64{"only AQ": 90, "partial pressure": 100}[name]
+		if di.Score != want {
+			t.Errorf("%s got %v want %v", name, di, want)
+		}
+	}
+}
+
+func TestFactorAccounting(t *testing.T) {
+	for i := 0; i <= 2000; i++ {
+		x := float64(i) / 100
+		di := coreIndex(coreVals{wind: 25 + x, precip: x, uv: 7 + x, humidity: 70 + x, hasAir: true, hasWeather: true, tempMean: 20, eaqi: 20 + x*5, pm25: 35 + x, pollen: 30 + x*10, fireRisk: x / 20})
+		sum := 1000
+		for _, f := range di.Factors {
+			sum += int(f.Delta * 10)
+		}
+		if di.Score != float64(max(0, sum))/10 {
+			t.Fatalf("step %d: inconsistent %v", i, di)
+		}
+	}
+}
+
+func TestDaylightAndPressureBounds(t *testing.T) {
+	for hours := 0; hours <= 24; hours++ {
+		w := &model.Weather{Temperature: 20, DaylightKnown: true, DaylightSeconds: float64(hours * 3600)}
+		if got := DayQualityIndex(&model.Conditions{Weather: w}).Score; got != 100-float64(max(0, 8-hours)) {
+			t.Fatalf("%dh: %v", hours, got)
+		}
+	}
+	for span := 0; span <= 80; span++ {
+		d := float64(span) / 2
+		w := &model.ForecastWeather{TempMin: 15, TempMax: 25, PressureMinMSL: 1013 - d, PressureMaxMSL: 1013 + d}
+		got := ForecastDayIndex(&model.ForecastDay{ForecastWeather: w}, nil)
+		if got.Score != 100-min(12, max(0, 2*float64(span)-6)) {
+			t.Fatalf("span %d: %v", span, got)
+		}
+	}
+}

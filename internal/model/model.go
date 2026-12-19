@@ -35,28 +35,30 @@ type User struct {
 
 // Weather — текущая погода (Open-Meteo).
 type Weather struct {
-	Timezone        string  `json:"timezone"`
-	Time            string  `json:"time"`
-	Temperature     float64 `json:"temperature_c"`
-	ApparentTemp    float64 `json:"apparent_temperature_c"`
-	Humidity        float64 `json:"humidity_pct"`
-	SurfacePressure float64 `json:"surface_pressure_hpa"`
-	PressureMSL     float64 `json:"pressure_msl_hpa"`
-	PressureTrend3h float64 `json:"pressure_trend_3h_hpa"` // + рост, − падение (метеопатический триггер)
-	WindSpeed       float64 `json:"wind_speed_kmh"`
-	WindGusts       float64 `json:"wind_gusts_kmh"`
-	WindDirection   float64 `json:"wind_direction_deg"`
-	CloudCover      float64 `json:"cloud_cover_pct"`
-	Precipitation   float64 `json:"precipitation_mm"`
-	WeatherCode     int     `json:"weather_code"`
-	UVIndex         float64 `json:"uv_index"`
-	Sunrise         string  `json:"sunrise"`
-	Sunset          string  `json:"sunset"`
-	DaylightSeconds float64 `json:"daylight_seconds"`
-	TempMin         float64 `json:"temp_min_c"`
-	TempMax         float64 `json:"temp_max_c"`
-	PressureMinMSL  float64 `json:"pressure_msl_min_hpa"`
-	PressureMaxMSL  float64 `json:"pressure_msl_max_hpa"`
+	Exposure        *Exposure `json:"exposure,omitempty"`
+	Timezone        string    `json:"timezone"`
+	Time            string    `json:"time"`
+	Temperature     float64   `json:"temperature_c"`
+	ApparentTemp    float64   `json:"apparent_temperature_c"`
+	Humidity        float64   `json:"humidity_pct"`
+	SurfacePressure float64   `json:"surface_pressure_hpa"`
+	PressureMSL     float64   `json:"pressure_msl_hpa"`
+	PressureTrend3h float64   `json:"pressure_trend_3h_hpa"` // + рост, − падение (метеопатический триггер)
+	WindSpeed       float64   `json:"wind_speed_kmh"`
+	WindGusts       float64   `json:"wind_gusts_kmh"`
+	WindDirection   float64   `json:"wind_direction_deg"`
+	CloudCover      float64   `json:"cloud_cover_pct"`
+	Precipitation   float64   `json:"precipitation_mm"`
+	WeatherCode     int       `json:"weather_code"`
+	UVIndex         float64   `json:"uv_index"`
+	Sunrise         string    `json:"sunrise"`
+	Sunset          string    `json:"sunset"`
+	DaylightKnown   bool      `json:"daylight_known,omitempty"` // отличает полярную ночь от пропуска
+	DaylightSeconds float64   `json:"daylight_seconds"`
+	TempMin         float64   `json:"temp_min_c"`
+	TempMax         float64   `json:"temp_max_c"`
+	PressureMinMSL  float64   `json:"pressure_msl_min_hpa"`
+	PressureMaxMSL  float64   `json:"pressure_msl_max_hpa"`
 	// Дневные агрегаты за сегодня (Open-Meteo daily) — те же величины,
 	// что несёт ForecastWeather: по ним считается индекс качества дня,
 	// чтобы он не расходился с прогнозом «на завтра» и не прыгал в течение дня.
@@ -233,22 +235,15 @@ type Astro struct {
 	StressAspects    int           `json:"stress_aspects"` // square + opposition
 }
 
-// Personal — персональная надстройка над индексом дня для пользователя
-// с датой рождения: транзиты текущих тел к натальному Солнцу, гармония
-// стихии Луны и дельта (в пределах [−12, +8]), сдвигающая базовый индекс
-// в personal_day_index. Поверх астро-дельты аддитивно работает личная
-// ML-поправка ml_delta (в пределах [−15, +10]): остаточная регрессия
-// «оценка − day_index» на отклонениях условий от персональных норм —
-// она выучивает индивидуальную чувствительность к перепадам давления,
-// температуре, воздуху и геомагнитике. Итоговая delta = астро + ML.
+// Personal содержит справочные сведения и независимую оценку физического состояния.
 type Personal struct {
 	SunSign          string        `json:"sun_sign"`
 	SunLongitude     float64       `json:"sun_longitude"`       // натальная долгота Солнца, 0..360
 	Aspects          []AstroAspect `json:"aspects,omitempty"`   // транзиты к натальному Солнцу (B = "Sun")
 	MoonHarmony      string        `json:"moon_harmony"`        // harmonious/tense — стихия Луны vs стихия натального Солнца
-	Delta            float64       `json:"delta"`               // суммарное смещение (астро + ML), [−20, +15]
+	Delta            float64       `json:"delta"`               // фактическая поправка в пределах шкалы
 	PersonalDayIndex float64       `json:"personal_day_index"`  // clamp(dayIndex+delta), 0..100
-	MlDelta          float64       `json:"ml_delta"`            // личная ML-поправка, [−15, +10]; 0 при малых данных
+	MlDelta          float64       `json:"ml_delta"`            // личная ML-поправка до ограничения шкалой
 	MlSamples        int           `json:"ml_samples"`          // валидных пар «оценка ↔ её местный день»
 	MlConfidence     string        `json:"ml_confidence"`       // none/low/medium/high — честность личной модели
 	NormMode         string        `json:"norm_mode,omitempty"` // personal/blended/climate/default — источник нормы давления
@@ -271,8 +266,11 @@ type IndexFactor struct {
 // DayIndex — индекс качества дня: 100 = идеально, ниже — хуже.
 // Score собирается из штрафов Factors, каждый штраф объясним.
 type DayIndex struct {
-	Score   float64       `json:"score"`
-	Factors []IndexFactor `json:"factors"`
+	Components map[string]float64 `json:"components"`
+	Band       string             `json:"band"`
+	Coverage   float64            `json:"coverage"`
+	Score      float64            `json:"score"`
+	Factors    []IndexFactor      `json:"factors"`
 }
 
 // Rating — самооценка самочувствия пользователем (0–100, 100 = отлично).
@@ -288,18 +286,20 @@ type Rating struct {
 
 // ForecastWeather — прогноз погоды на завтра (daily-строка Open-Meteo).
 type ForecastWeather struct {
-	Date            string  `json:"date"`
-	TempMax         float64 `json:"temp_max_c"`
-	TempMin         float64 `json:"temp_min_c"`
-	PressureMaxMSL  float64 `json:"pressure_msl_max_hpa"`
-	PressureMinMSL  float64 `json:"pressure_msl_min_hpa"`
-	PrecipSum       float64 `json:"precipitation_sum_mm"`
-	WindMax         float64 `json:"wind_max_kmh"`
-	UVMax           float64 `json:"uv_index_max"`
-	HumidityMean    float64 `json:"humidity_mean_pct"`
-	Sunrise         string  `json:"sunrise"`
-	Sunset          string  `json:"sunset"`
-	DaylightSeconds float64 `json:"daylight_seconds"`
+	Exposure        *Exposure `json:"exposure,omitempty"`
+	Date            string    `json:"date"`
+	TempMax         float64   `json:"temp_max_c"`
+	TempMin         float64   `json:"temp_min_c"`
+	PressureMaxMSL  float64   `json:"pressure_msl_max_hpa"`
+	PressureMinMSL  float64   `json:"pressure_msl_min_hpa"`
+	PrecipSum       float64   `json:"precipitation_sum_mm"`
+	WindMax         float64   `json:"wind_max_kmh"`
+	UVMax           float64   `json:"uv_index_max"`
+	HumidityMean    float64   `json:"humidity_mean_pct"`
+	Sunrise         string    `json:"sunrise"`
+	Sunset          string    `json:"sunset"`
+	DaylightKnown   bool      `json:"daylight_known,omitempty"` // отличает полярную ночь от пропуска
+	DaylightSeconds float64   `json:"daylight_seconds"`
 }
 
 // AQForecast — прогноз качества воздуха на завтра (среднее за день).
@@ -318,4 +318,21 @@ type ForecastDay struct {
 	KpSource  string    `json:"kp_source,omitempty"` // "persisted" | "forecast" — откуда оценка Kp
 	DayIndex  *DayIndex `json:"day_index"`
 	Astro     *Astro    `json:"astro,omitempty"` // астро-снапшот полудня завтрашнего дня
+}
+
+// Exposure — сводка почасовых данных местного дня. nil означает пропуск.
+type Exposure struct {
+	PressureKnown bool       `json:"pressure_known,omitempty"`
+	ChangeKnown   bool       `json:"change_known,omitempty"`
+	ApparentPeak  *float64   `json:"apparent_peak_c,omitempty"`
+	Apparent      *float64   `json:"apparent_mean_c,omitempty"`
+	Night         *float64   `json:"night_mean_c,omitempty"`
+	Sunshine      *float64   `json:"sunshine_hours,omitempty"`
+	Cloud         *float64   `json:"cloud_pct,omitempty"`
+	RainHours     float64    `json:"rain_hours"`
+	Gust          float64    `json:"gust_kmh"`
+	FogHours      float64    `json:"fog_hours"`
+	Pressure      [4]float64 `json:"pressure_changes_hpa"`
+	TempChange    float64    `json:"temp_change_c"`
+	PriorStress   int        `json:"prior_stress_days"`
 }

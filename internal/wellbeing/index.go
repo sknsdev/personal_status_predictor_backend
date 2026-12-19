@@ -2,7 +2,7 @@
 //
 // Индекс качества дня (0-100) — объяснимая эвристика над природными условиями:
 // стартуем от 100 и вычитаем штрафы за каждый фактор, влияющий на
-// самочувствие (перепады давления, жару/холод, AQI, пыльцу, геомагнитику,
+// самочувствие (перепады давления, жару/холод, AQI, пыльцу, тёплую ночь,
 // короткий световой день и т.д.). Каждый штраф виден в Factors.
 package wellbeing
 
@@ -14,23 +14,23 @@ import (
 
 // coreVals — общий набор значений для расчёта индекса.
 // Заполняется из текущих условий (Conditions) или из прогноза (ForecastDay).
-// Нулевое значение поля означает «неизвестно» — вклад фактора просто 0.
+// Температура и длительность дня могут быть равны нулю.
 type coreVals struct {
-	pressureMSL float64 // среднее давление дня, гПа
-	trendAbs    float64 // |перепад давления| за окно, гПа
-	tempMean    float64 // средняя температура дня, °C
-	humidity    float64 // %, 0 = неизвестно
-	wind        float64 // км/ч
-	precip      float64 // мм
-	uv          float64
-	daylightH   float64 // длина светового дня, ч
-	eaqi        float64 // европейский AQI
-	pm25        float64 // мкг/м³
-	pollen      float64 // сумма зёрен/м³ по всем типам
-	kp          float64 // эффективный планетарный Kp
-	xrayBall    int     // балл рентгена Солнца по ИПГ (1-5)
-	quakes      int     // землетрясения с M ≥ 4 рядом с точкой
-	fireRisk    float64 // агрегированный риск дыма от пожаров, 0..1
+	exposure                *model.Exposure
+	hasAir                  bool
+	hasWeather, hasDaylight bool
+	pressureMSL             float64 // среднее давление дня, гПа
+	trendAbs                float64 // |перепад давления| за окно, гПа
+	tempMean                float64 // средняя температура дня, °C
+	humidity                float64 // %, 0 = неизвестно
+	wind                    float64 // км/ч
+	precip                  float64 // мм
+	uv                      float64
+	daylightH               float64 // длина светового дня, ч
+	eaqi                    float64 // европейский AQI
+	pm25                    float64 // мкг/м³
+	pollen                  float64 // сумма зёрен/м³ по всем типам
+	fireRisk                float64 // агрегированный риск дыма от пожаров, 0..1
 
 	// сезонная норма точки (многолетние средние месяца). Есть — штрафуем
 	// отклонения от нормы; нет — прежние абсолютные пороги.
@@ -39,68 +39,116 @@ type coreVals struct {
 	normalPressure float64 // гПа
 }
 
-// coreIndex — единый алгоритм скоринга: 100 минус штрафы, каждый с потолком.
+// Каждая группа расходует свой вес в пунктах. Один экстремальный фактор
+// может ограничить общий балл. Ограничение записываем отдельной дельтой.
 func coreIndex(v coreVals) *model.DayIndex {
-	score := 100.0
-	var factors []model.IndexFactor
-	pen := func(name string, p, cap float64) {
-		if p <= 0 {
+	out := &model.DayIndex{Factors: []model.IndexFactor{}, Components: map[string]float64{}}
+	total := 1000
+	var remaining int
+	pen := func(name string, points float64) {
+		if points <= 0 || math.IsNaN(points) || math.IsInf(points, 0) {
 			return
 		}
-		if p > cap {
-			p = cap
+		n := int(math.Round(min(points*10, float64(remaining))))
+		if n == 0 {
+			return
 		}
-		score -= p
-		// нано-штрафы (< 0.05 пункта) в списке факторов — только шум
-		if r := math.Round(p*10) / 10; r > 0 {
-			factors = append(factors, model.IndexFactor{Name: name, Delta: -r})
+		remaining -= n
+		total -= n
+		out.Factors = append(out.Factors, model.IndexFactor{Name: name, Delta: -float64(n) / 10})
+	}
+	group := func(name string, weight int, known bool, score func()) {
+		if !known {
+			return
 		}
+		remaining = weight * 10
+		score()
+		out.Coverage += float64(weight)
+		out.Components[name] = math.Round(float64(remaining)*100/float64(weight)) / 10
 	}
-
-	if v.hasClimate {
-		// холоднее/теплее сезонной нормы: организм заметил аномалию,
-		// а не просто «декабрь как обычно»
-		pen("cold", (v.normalTemp-v.tempMean-8)*0.8, 20)
-		pen("heat", (v.tempMean-v.normalTemp-8)*0.8, 20)
-		pen("pressure_deviation", (math.Abs(v.pressureMSL-v.normalPressure)-8)*0.5, 15)
-	} else {
-		dev := math.Abs(v.pressureMSL - 1013)
-		pen("pressure_deviation", (dev-8)*0.5, 15) // заметное отклонение от нормы
-		pen("cold", (-5-v.tempMean)*0.8, 20)       // сильный мороз
-		pen("heat", (v.tempMean-30)*0.8, 20)       // сильная жара
+	e := v.exposure
+	if e == nil {
+		e = &model.Exposure{}
 	}
-	pen("pressure_trend", (v.trendAbs-1.5)*4, 12) // резкий перепад за часы (метеопатический триггер)
-	if v.humidity > 0 {
-		if v.humidity < 30 {
-			pen("dry_air", (30-v.humidity)*0.25, 5)
-		} else if v.humidity > 70 {
-			pen("humid_air", (v.humidity-70)*0.25, 5)
+	t := v.tempMean
+	if e.Apparent != nil {
+		t = *e.Apparent
+	}
+	group("thermal", 25, v.hasWeather, func() {
+		cold, heat := (16-t)*0.72, (t-24)*1.6
+		if v.hasClimate {
+			cold = max(cold, (v.normalTemp-v.tempMean-6)*0.9)
+			heat = max(heat, (v.tempMean-v.normalTemp-6)*0.9)
 		}
+		pen("cold", cold)
+		pen("heat", heat)
+		if e.Night != nil {
+			pen("warm_night", (*e.Night-20)*1.1)
+		}
+		if v.humidity > 0 {
+			pen("dry_air", (30-v.humidity)*0.25)
+			pen("humid_air", (v.humidity-70)*0.2)
+		}
+	})
+	group("pressure", 20, v.pressureMSL > 0 || v.trendAbs > 0 || e.Pressure != [4]float64{}, func() {
+		norm := 1013.0
+		if v.hasClimate {
+			norm = v.normalPressure
+		}
+		if v.pressureMSL > 0 {
+			pen("pressure_deviation", (math.Abs(v.pressureMSL-norm)-8)*0.5)
+		}
+		// Перекрывающиеся окна не суммируем.
+		change := min(12, (v.trendAbs-1.5)*4)
+		if e.PressureKnown {
+			change = 0
+		}
+		for i, threshold := range []float64{2, 4, 7, 10} {
+			change = max(change, (e.Pressure[i]/threshold-1)*8)
+		}
+		pen("pressure_trend", change)
+	})
+	group("light", 15, v.hasDaylight || e.Cloud != nil || v.uv > 0, func() {
+		if v.hasDaylight {
+			pen("short_daylight", 8-v.daylightH)
+		}
+		if e.Sunshine != nil && v.daylightH > 0 {
+			pen("low_sun", (0.55-*e.Sunshine/v.daylightH)*16)
+		} else if e.Cloud != nil {
+			pen("cloud_cover", (*e.Cloud-45)*0.15)
+		}
+		pen("uv", (v.uv-7)*2)
+	})
+	group("air", 15, v.hasAir || v.fireRisk > 0, func() {
+		pen("air_quality", (v.eaqi-20)*0.25)
+		pen("pm2_5", (v.pm25-35)*0.2)
+		pen("pollen", (v.pollen-30)/8)
+		pen("smoke", v.fireRisk*15)
+	})
+	group("weather", 15, v.hasWeather, func() {
+		pen("wind", (v.wind-20)*0.3)
+		pen("gusts", (e.Gust-max(40, v.wind))*0.16)
+		pen("precipitation", min(8, v.precip*1.2))
+		pen("rain_hours", e.RainHours*0.55)
+		pen("fog", e.FogHours*0.45)
+		if t < 8 && v.wind > 20 && v.humidity >= 80 {
+			pen("damp_wind", (8-t)*0.4)
+		}
+	})
+	group("stability", 10, e.ChangeKnown || e.TempChange > 0 || e.PriorStress > 0, func() {
+		pen("temperature_change", (e.TempChange-4)*0.9)
+		pen("persistent_load", float64(e.PriorStress)*2)
+	})
+	// Плавное ограничение, без скачка на границе диапазона.
+	limit := max((t-31)*4, (-15-t)*2, (v.eaqi-65)*0.6, (v.pm25-40)*0.7, (e.Gust-65)*0.8, (v.precip-20)*0.8, (e.Pressure[0]-5)*7)
+	if e.ApparentPeak != nil {
+		limit = max(limit, (*e.ApparentPeak-35)*3, (-22-*e.ApparentPeak)*1.5)
 	}
-	pen("wind", (v.wind-25)*0.25, 10)
-	pen("uv", (v.uv-7)*2, 8)
-	pen("short_daylight", 8-v.daylightH, 10) // сезонная нехватка света
-	pen("precipitation", v.precip*1.2, 6)
-	pen("air_quality", (v.eaqi-20)*0.25, 20)
-	pen("pm2_5", (v.pm25-35)*0.2, 10)
-	pen("pollen", (v.pollen-30)/8, 15)
-	pen("geomagnetic_kp", (v.kp-3)*3, 12) // геомагнитная буря
-	if v.xrayBall >= 4 {
-		pen("solar_xray", 4, 4) // вспышка высокого класса
-	}
-	pen("seismic", float64(v.quakes)*3, 9)
-	pen("smoke", v.fireRisk*15, 15) // дым от пожаров: близко и/или с наветренной стороны
-
-	if score < 0 {
-		score = 0
-	}
-	if score > 100 {
-		score = 100
-	}
-	if factors == nil {
-		factors = []model.IndexFactor{}
-	}
-	return &model.DayIndex{Score: math.Round(score*10) / 10, Factors: factors}
+	remaining = total
+	pen("extreme_load", min(100, limit)-float64(1000-total)/10)
+	out.Score = float64(total) / 10
+	out.Band = []string{"extreme", "extreme", "very_poor", "poor", "adverse", "fair", "normal", "good", "very_good", "excellent", "excellent"}[total/100]
+	return out
 }
 
 // DayQualityIndex — индекс качества дня из текущих условий.
@@ -113,7 +161,7 @@ func coreIndex(v coreVals) *model.DayIndex {
 // расходятся на десятки пунктов. Старые/неполные снапшоты без дневных полей
 // деградируют к мгновенным значениям.
 func DayQualityIndex(c *model.Conditions) *model.DayIndex {
-	if c == nil {
+	if c == nil || (c.Weather == nil && c.AirQuality == nil && c.Fires == nil) {
 		return nil
 	}
 	v := coreVals{}
@@ -121,7 +169,7 @@ func DayQualityIndex(c *model.Conditions) *model.DayIndex {
 		w := c.Weather
 		v.pressureMSL = w.PressureMSL
 		v.trendAbs = math.Abs(w.PressureTrend3h)
-		if w.PressureMinMSL != 0 && w.PressureMaxMSL != 0 {
+		if w.PressureMinMSL > 0 && w.PressureMaxMSL >= w.PressureMinMSL {
 			v.pressureMSL = (w.PressureMinMSL + w.PressureMaxMSL) / 2
 			v.trendAbs = (w.PressureMaxMSL - w.PressureMinMSL) * 0.5
 		}
@@ -145,9 +193,23 @@ func DayQualityIndex(c *model.Conditions) *model.DayIndex {
 		if w.UVMax > 0 {
 			v.uv = w.UVMax
 		}
+		v.hasWeather = true
+		v.exposure = w.Exposure
+		if v.exposure == nil && (w.ApparentTemp != 0 || w.WindGusts > 0 || w.CloudCover > 0) {
+			e := &model.Exposure{Gust: w.WindGusts}
+			if w.ApparentTemp != 0 && w.TempMax == 0 && w.TempMin == 0 {
+				e.Apparent = &w.ApparentTemp
+			}
+			if w.CloudCover > 0 {
+				e.Cloud = &w.CloudCover
+			}
+			v.exposure = e
+		}
+		v.hasDaylight = w.DaylightKnown || w.DaylightSeconds > 0
 		v.daylightH = w.DaylightSeconds / 3600
 	}
 	if c.AirQuality != nil {
+		v.hasAir = true
 		v.eaqi = c.AirQuality.EuropeanAQI
 		v.pm25 = c.AirQuality.PM25
 		for _, p := range c.AirQuality.Pollen {
@@ -163,28 +225,15 @@ func DayQualityIndex(c *model.Conditions) *model.DayIndex {
 			v.pollen = c.AirQuality.DayPollenMax
 		}
 	}
-	if c.SpaceWeather != nil {
-		if c.SpaceWeather.IPG != nil {
-			v.kp = float64(c.SpaceWeather.IPG.Magnetic.Kp)
-			v.xrayBall = c.SpaceWeather.IPG.Xray.Ball
-		}
-		if c.SpaceWeather.KpLatest != nil && c.SpaceWeather.KpLatest.Kp > v.kp {
-			v.kp = c.SpaceWeather.KpLatest.Kp
-		}
-	}
-	if c.Seismic != nil {
-		for _, e := range c.Seismic.Events {
-			if e.Magnitude >= 4 {
-				v.quakes++
-			}
-		}
-	}
 	if c.Climate != nil && c.Climate.NormalPressure > 0 {
 		v.hasClimate = true
 		v.normalTemp = c.Climate.NormalTempC
 		v.normalPressure = c.Climate.NormalPressure
 	}
 	v.fireRisk = fireRisk(c)
+	if !v.hasWeather && !v.hasAir && v.fireRisk == 0 {
+		return nil
+	}
 	return coreIndex(v)
 }
 
@@ -246,13 +295,12 @@ func angDiffDeg(a, b float64) float64 {
 }
 
 // ForecastDayIndex — индекс качества дня для завтрашнего прогноза.
-// Прогноз не знает влажность/облачность/рентген — их вклад 0.
 // climate — сезонная норма точки (может быть nil → абсолютные пороги).
 func ForecastDayIndex(f *model.ForecastDay, climate *model.ClimateNormals) *model.DayIndex {
-	if f == nil {
+	if f == nil || (f.ForecastWeather == nil && f.AQForecast == nil) {
 		return nil
 	}
-	v := coreVals{kp: f.KpAssumed}
+	v := coreVals{}
 	if climate != nil && climate.NormalPressure > 0 {
 		v.hasClimate = true
 		v.normalTemp = climate.NormalTempC
@@ -260,16 +308,22 @@ func ForecastDayIndex(f *model.ForecastDay, climate *model.ClimateNormals) *mode
 	}
 	if f.ForecastWeather != nil {
 		w := f.ForecastWeather
-		v.pressureMSL = (w.PressureMaxMSL + w.PressureMinMSL) / 2
-		v.trendAbs = (w.PressureMaxMSL - w.PressureMinMSL) * 0.5 // внутрисуточная изменчивость
+		if w.PressureMinMSL > 0 && w.PressureMaxMSL >= w.PressureMinMSL {
+			v.pressureMSL = (w.PressureMaxMSL + w.PressureMinMSL) / 2
+			v.trendAbs = (w.PressureMaxMSL - w.PressureMinMSL) * 0.5
+		} // внутрисуточная изменчивость
 		v.tempMean = (w.TempMax + w.TempMin) / 2
 		v.humidity = w.HumidityMean
 		v.precip = w.PrecipSum
 		v.wind = w.WindMax
 		v.uv = w.UVMax
+		v.hasWeather = true
+		v.exposure = w.Exposure
+		v.hasDaylight = w.DaylightKnown || w.DaylightSeconds > 0
 		v.daylightH = w.DaylightSeconds / 3600
 	}
 	if f.AQForecast != nil {
+		v.hasAir = true
 		v.eaqi = f.AQForecast.EAQI
 		v.pm25 = f.AQForecast.PM25
 		v.pollen = f.AQForecast.PollenSum

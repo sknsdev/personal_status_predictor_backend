@@ -30,29 +30,30 @@ type DayAQ struct {
 func (c *Client) FetchPastDays(ctx context.Context, lat, lon float64, days int) ([]DayWeather, error) {
 	u := fmt.Sprintf(
 		"%s?latitude=%s&longitude=%s&past_days=%d"+
-			"&daily=weather_code,temperature_2m_max,temperature_2m_min,pressure_msl_max,pressure_msl_min,"+
+			hourlyExposure+"&daily=weather_code,temperature_2m_max,temperature_2m_min,pressure_msl_max,pressure_msl_min,"+
 			"precipitation_sum,wind_speed_10m_max,uv_index_max,relative_humidity_2m_mean,"+
 			"sunrise,sunset,daylight_duration"+
 			"&timezone=auto",
-		omForecastURL, fnum(lat), fnum(lon), days)
+		omForecastURL, fnum(lat), fnum(lon), min(days+2, 92))
 
 	var r struct {
-		Timezone         string `json:"timezone"`
-		UTCOffsetSeconds int    `json:"utc_offset_seconds"`
+		Timezone         string        `json:"timezone"`
+		UTCOffsetSeconds int           `json:"utc_offset_seconds"`
+		Hourly           hourlyWeather `json:"hourly"`
 		Daily            struct {
-			Time             []string  `json:"time"`
-			Sunrise          []string  `json:"sunrise"`
-			Sunset           []string  `json:"sunset"`
-			DaylightDuration []float64 `json:"daylight_duration"`
-			WeatherCode      []int     `json:"weather_code"`
-			TempMax          []float64 `json:"temperature_2m_max"`
-			TempMin          []float64 `json:"temperature_2m_min"`
-			PressureMax      []float64 `json:"pressure_msl_max"`
-			PressureMin      []float64 `json:"pressure_msl_min"`
-			PrecipSum        []float64 `json:"precipitation_sum"`
-			WindMax          []float64 `json:"wind_speed_10m_max"`
-			UVMax            []float64 `json:"uv_index_max"`
-			HumidityMean     []float64 `json:"relative_humidity_2m_mean"`
+			Time             []string   `json:"time"`
+			Sunrise          []string   `json:"sunrise"`
+			Sunset           []string   `json:"sunset"`
+			DaylightDuration []*float64 `json:"daylight_duration"`
+			WeatherCode      []int      `json:"weather_code"`
+			TempMax          []float64  `json:"temperature_2m_max"`
+			TempMin          []float64  `json:"temperature_2m_min"`
+			PressureMax      []float64  `json:"pressure_msl_max"`
+			PressureMin      []float64  `json:"pressure_msl_min"`
+			PrecipSum        []float64  `json:"precipitation_sum"`
+			WindMax          []float64  `json:"wind_speed_10m_max"`
+			UVMax            []float64  `json:"uv_index_max"`
+			HumidityMean     []float64  `json:"relative_humidity_2m_mean"`
 		} `json:"daily"`
 	}
 	if err := getJSON(ctx, c.http, u, &r); err != nil {
@@ -77,6 +78,9 @@ func (c *Client) FetchPastDays(ctx context.Context, lat, lon float64, days int) 
 		}
 		tempMax, tempMin := f(r.Daily.TempMax), f(r.Daily.TempMin)
 		pMax, pMin := f(r.Daily.PressureMax), f(r.Daily.PressureMin)
+		if pMin <= 0 || pMax < pMin {
+			pMin, pMax = 0, 0
+		}
 		code := 0
 		if i < len(r.Daily.WeatherCode) {
 			code = r.Daily.WeatherCode[i]
@@ -96,7 +100,9 @@ func (c *Client) FetchPastDays(ctx context.Context, lat, lon float64, days int) 
 			UVIndex:         uvMax,
 			Sunrise:         str(r.Daily.Sunrise),
 			Sunset:          str(r.Daily.Sunset),
-			DaylightSeconds: f(r.Daily.DaylightDuration),
+			DaylightSeconds: sample(r.Daily.DaylightDuration, i),
+			Exposure:        r.Hourly.day(d),
+			DaylightKnown:   present(r.Daily.DaylightDuration, i),
 			TempMin:         tempMin,
 			TempMax:         tempMax,
 			PressureMinMSL:  pMin,
@@ -108,6 +114,9 @@ func (c *Client) FetchPastDays(ctx context.Context, lat, lon float64, days int) 
 			Humidity:        humMean,
 		}
 		out = append(out, DayWeather{Date: d, Weather: w})
+	}
+	if days > 0 && len(out) > days {
+		out = out[len(out)-days:]
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("backfill: no past days returned")
@@ -125,60 +134,17 @@ func (c *Client) FetchPastAQDays(ctx context.Context, lat, lon float64, days int
 		omAQURL, fnum(lat), fnum(lon), days)
 
 	var r struct {
-		UTCOffsetSeconds int `json:"utc_offset_seconds"`
-		Hourly           struct {
-			Time          []string  `json:"time"`
-			EuropeanAQI   []float64 `json:"european_aqi"`
-			PM25          []float64 `json:"pm2_5"`
-			AlderPollen   []float64 `json:"alder_pollen"`
-			BirchPollen   []float64 `json:"birch_pollen"`
-			GrassPollen   []float64 `json:"grass_pollen"`
-			RagweedPollen []float64 `json:"ragweed_pollen"`
-		} `json:"hourly"`
+		UTCOffsetSeconds int       `json:"utc_offset_seconds"`
+		Hourly           HourlyAir `json:"hourly"`
 	}
 	if err := getJSON(ctx, c.http, u, &r); err != nil {
 		return nil, err
 	}
 
-	type acc struct {
-		eaqiSum, pm25Sum, pollenMax float64
-		n                           int
-	}
-	byDay := make(map[string]*acc)
-	var order []string
-	for i, ts := range r.Hourly.Time {
-		if len(ts) < 10 {
-			continue
-		}
-		d := ts[:10]
-		a := byDay[d]
-		if a == nil {
-			a = &acc{}
-			byDay[d] = a
-			order = append(order, d)
-		}
-		a.n++
-		a.eaqiSum += atOr(r.Hourly.EuropeanAQI, i)
-		a.pm25Sum += atOr(r.Hourly.PM25, i)
-		pollen := atOr(r.Hourly.AlderPollen, i) + atOr(r.Hourly.BirchPollen, i) +
-			atOr(r.Hourly.GrassPollen, i) + atOr(r.Hourly.RagweedPollen, i)
-		if pollen > a.pollenMax {
-			a.pollenMax = pollen
-		}
-	}
-
+	byDay, order := r.Hourly.days()
 	out := make([]DayAQ, 0, len(order))
 	for _, d := range order {
-		a := byDay[d]
-		if a.n == 0 {
-			continue
-		}
-		out = append(out, DayAQ{
-			Date:   d,
-			EAQI:   a.eaqiSum / float64(a.n),
-			PM25:   a.pm25Sum / float64(a.n),
-			Pollen: a.pollenMax,
-		})
+		out = append(out, byDay[d])
 	}
 	return out, nil
 }

@@ -122,6 +122,12 @@ func (s *Server) rollupUser(ctx context.Context, userID int64, winFrom, now time
 		}
 		return 0, 0
 	}
+	// Первый день окна тоже пересчитываем целиком, иначе пропадут утренние наблюдения.
+	loc := userLocation(u.Timezone)
+	if !winFrom.IsZero() {
+		d := winFrom.In(loc)
+		winFrom = time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, loc)
+	}
 	obs, err := s.store.ObservationsRange(ctx, userID, winFrom, now)
 	if err != nil {
 		log.Printf("rollup: user %d observations: %v", userID, err)
@@ -131,7 +137,6 @@ func (s *Server) rollupUser(ctx context.Context, userID int64, winFrom, now time
 		return 0, 0
 	}
 
-	loc := userLocation(u.Timezone)
 	byDay := groupByLocalDay(obs, loc)
 	dayList := make([]string, 0, len(byDay))
 	for d := range byDay {
@@ -198,12 +203,15 @@ func aggregateDay(userID int64, localDay string, obs []store.Observation) store.
 	r := store.DayRollup{UserID: userID, LocalDay: localDay, NObs: len(obs)}
 
 	var (
-		tempSum, humSum, presSum, eaqiSum, pmSum float64
-		nTemp, nHum, nPres, nEAQI, nPM, nUsed    int
-		tempMin, tempMax, presMin, presMax       float64
-		daylightSec                              float64
-		lastPrecip                               time.Time
-		climate                                  *model.ClimateNormals
+		tempSum, humSum, presSum, eaqiSum, pmSum    float64
+		nTemp, nHum, nPres, nEAQI, nPM, nUsed       int
+		tempMin, tempMax, presMin, presMax          float64
+		daylightSec                                 float64
+		lastPrecip                                  time.Time
+		dailyHumidity, dailyRain, dailyAQI, dailyPM float64
+		daylightKnown                               bool
+		exposure                                    *model.Exposure
+		climate                                     *model.ClimateNormals
 	)
 	for _, o := range obs {
 		var c model.Conditions
@@ -212,16 +220,25 @@ func aggregateDay(userID int64, localDay string, obs []store.Observation) store.
 		}
 		nUsed++
 		if w := c.Weather; w != nil {
+			if w.Exposure != nil {
+				exposure = w.Exposure
+			}
 			nTemp++
 			tempSum += w.Temperature
 			if nTemp == 1 {
 				tempMin, tempMax = w.Temperature, w.Temperature
-				presMin, presMax = w.PressureMSL, w.PressureMSL
 			} else {
 				tempMin = min(tempMin, w.Temperature)
 				tempMax = max(tempMax, w.Temperature)
+			}
+			if w.PressureMSL > 0 {
+				if presMin == 0 {
+					presMin = w.PressureMSL
+				}
 				presMin = min(presMin, w.PressureMSL)
 				presMax = max(presMax, w.PressureMSL)
+				nPres++
+				presSum += w.PressureMSL
 			}
 			// дневные крайности из ответа источника расширяют точки
 			if w.TempMin != 0 {
@@ -230,19 +247,25 @@ func aggregateDay(userID int64, localDay string, obs []store.Observation) store.
 			if w.TempMax != 0 {
 				tempMax = max(tempMax, w.TempMax)
 			}
-			if w.PressureMinMSL != 0 {
-				presMin = min(presMin, w.PressureMinMSL)
+			if w.PressureMinMSL > 0 && (presMin == 0 || w.PressureMinMSL < presMin) {
+				presMin = w.PressureMinMSL
 			}
-			if w.PressureMaxMSL != 0 {
-				presMax = max(presMax, w.PressureMaxMSL)
+			presMax = max(presMax, w.PressureMaxMSL)
+			if w.Humidity > 0 {
+				nHum++
+				humSum += w.Humidity
 			}
-			nPres++
-			presSum += w.PressureMSL
-
-			nHum++
-			humSum += w.Humidity
-			r.UVMax = max(r.UVMax, w.UVIndex)
-			r.WindMax = max(r.WindMax, w.WindSpeed)
+			// Снимки идут по времени. Суточные суммы и средние обновляются,
+			// повторный запрос не добавляет осадки второй раз.
+			if w.HumidityMean > 0 {
+				dailyHumidity = w.HumidityMean
+			}
+			if w.PrecipSum > 0 {
+				dailyRain = w.PrecipSum
+			}
+			r.UVMax = max(r.UVMax, w.UVIndex, w.UVMax)
+			r.WindMax = max(r.WindMax, w.WindSpeed, w.WindMax)
+			daylightKnown = daylightKnown || w.DaylightKnown
 			daylightSec = max(daylightSec, w.DaylightSeconds)
 			if w.Precipitation > 0 {
 				// значение покрывает предыдущий час — не чаще раза в час
@@ -253,6 +276,13 @@ func aggregateDay(userID int64, localDay string, obs []store.Observation) store.
 			}
 		}
 		if aq := c.AirQuality; aq != nil {
+			if aq.DayEAQI > 0 {
+				dailyAQI = aq.DayEAQI
+			}
+			if aq.DayPM25 > 0 {
+				dailyPM = aq.DayPM25
+			}
+			r.PollenMax = max(r.PollenMax, aq.DayPollenMax)
 			nEAQI++
 			eaqiSum += aq.EuropeanAQI
 			nPM++
@@ -288,6 +318,8 @@ func aggregateDay(userID int64, localDay string, obs []store.Observation) store.
 	}
 	if nPres > 0 {
 		r.PressureMean = presSum / float64(nPres)
+	}
+	if presMin > 0 && presMax >= presMin {
 		r.PressureMin, r.PressureMax = presMin, presMax
 	}
 	if nHum > 0 {
@@ -299,6 +331,18 @@ func aggregateDay(userID int64, localDay string, obs []store.Observation) store.
 	if nPM > 0 {
 		r.PM25Mean = pmSum / float64(nPM)
 	}
+	if dailyHumidity > 0 {
+		r.HumidityMean = dailyHumidity
+	}
+	if dailyRain > 0 {
+		r.PrecipSum = dailyRain
+	}
+	if dailyAQI > 0 {
+		r.EAQIMean = dailyAQI
+	}
+	if dailyPM > 0 {
+		r.PM25Mean = dailyPM
+	}
 	if daylightSec > 0 {
 		r.DaylightH = daylightSec / 3600
 	}
@@ -307,7 +351,7 @@ func aggregateDay(userID int64, localDay string, obs []store.Observation) store.
 	// читаемого снапшота или без погодного блока индекс не положен:
 	// нулевые «неизвестные» породили бы выдуманные штрафы.
 	if nUsed > 0 && nTemp > 0 {
-		if di := dayIndexFromRollup(&r, climate); di != nil {
+		if di := dayIndexFromRollup(&r, climate, daylightKnown, exposure); di != nil {
 			v := int(math.Round(di.Score))
 			r.DayIndex = &v
 		}
@@ -320,12 +364,12 @@ func aggregateDay(userID int64, localDay string, obs []store.Observation) store.
 // = «блока не было»: блок опускается, чтобы не штрафовать за выдуманные
 // нулевые градусы/давление. PressureTrend — половина внутрисуточного
 // размаха давления (та же метрика изменчивости, что в ForecastDayIndex).
-func dayIndexFromRollup(r *store.DayRollup, climate *model.ClimateNormals) *model.DayIndex {
+func dayIndexFromRollup(r *store.DayRollup, climate *model.ClimateNormals, daylightKnown bool, exposure *model.Exposure) *model.DayIndex {
 	var w *model.Weather
-	if r.TempMean != 0 || r.TempMin != 0 || r.TempMax != 0 ||
+	if daylightKnown || r.PressureMin > 0 || r.TempMean != 0 || r.TempMin != 0 || r.TempMax != 0 ||
 		r.PressureMean != 0 || r.HumidityMean != 0 || r.UVMax != 0 ||
 		r.WindMax != 0 || r.PrecipSum != 0 || r.DaylightH != 0 {
-		w = &model.Weather{
+		w = &model.Weather{Exposure: exposure,
 			Temperature:     r.TempMean,
 			TempMin:         r.TempMin,
 			TempMax:         r.TempMax,
@@ -338,7 +382,7 @@ func dayIndexFromRollup(r *store.DayRollup, climate *model.ClimateNormals) *mode
 			PressureMSL:     r.PressureMean,
 			PressureMinMSL:  r.PressureMin,
 			PressureMaxMSL:  r.PressureMax,
-			PressureTrend3h: (r.PressureMax - r.PressureMin) / 2,
+			DaylightKnown:   daylightKnown,
 			UVIndex:         r.UVMax,
 			UVMax:           r.UVMax,
 			DaylightSeconds: r.DaylightH * 3600,

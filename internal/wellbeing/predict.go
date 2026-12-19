@@ -20,17 +20,17 @@ const minValidatedSamples = 12
 const ridgeLambda = 2.0
 
 // FeatureNames — порядок признаков в векторе модели (bias первый).
-// Астро-признаки в конце: они проверяют гипотезу, а не «известно» влияют.
+
 var FeatureNames = []string{
 	"bias", "day_index", "temp_mean", "pressure_dev", "precip",
 	"wind", "uv", "daylight", "eaqi", "pm2_5", "pollen", "kp",
-	"moon_illum", "retro_count", "aspects", "stress_aspects",
+	"temperature_change", "rain_hours", "gusts", "pressure_trend",
 }
 
 // scaleFeatures — общий вектор признаков (порядок = FeatureNames).
 // Масштабы подобраны так, чтобы типичные значения были порядка единицы.
 func scaleFeatures(idx, tempMean, pressureMSL, precip, wind, uv, daylightH, eaqi, pm25, pollen, kp,
-	moonIllum, retroCount, aspectCount, stressAspects float64) []float64 {
+	change, rain, gust, trend float64) []float64 {
 	return []float64{
 		1,
 		idx / 20,
@@ -44,35 +44,39 @@ func scaleFeatures(idx, tempMean, pressureMSL, precip, wind, uv, daylightH, eaqi
 		pm25 / 30,
 		pollen / 100,
 		kp / 5,
-		moonIllum * 2,
-		retroCount / 3,
-		aspectCount / 10,
-		stressAspects / 5,
+		change / 10,
+		rain / 8,
+		gust / 50,
+		trend / 5,
 	}
 }
 
-// astroFeatures — астро-часть вектора (нули, если блока нет).
-func astroFeatures(a *model.Astro) (illum, retro, aspects, stress float64) {
-	if a == nil {
-		return 0, 0, 0, 0
+// Один набор дополнительных признаков для обучения и прогноза.
+func exposureFeatures(e *model.Exposure) (change, rain, gust, trend float64) {
+	if e == nil {
+		return
 	}
-	return a.MoonIllumination, float64(a.RetroCount), float64(a.AspectCount), float64(a.StressAspects)
+	return e.TempChange, e.RainHours, e.Gust, e.Pressure[0]
 }
 
 // FeaturesFromConditions — вектор признаков из снапшота условий (обучающая пара).
 func FeaturesFromConditions(c *model.Conditions) []float64 {
-	if c == nil {
-		return scaleFeatures(50, 15, 1013, 0, 10, 3, 12, 20, 10, 0, 2, 0.5, 1, 15, 4)
+	di := DayQualityIndex(c)
+	if di == nil {
+		return scaleFeatures(50, 15, 1013, 0, 10, 3, 12, 20, 10, 0, 2, 0, 0, 0, 0)
 	}
-	idx := DayQualityIndex(c).Score
-	var tempMean, pressure, precip, wind, uv, daylightH float64
+	idx := di.Score
+	var exposure *model.Exposure
+	tempMean, pressure, precip, wind, uv, daylightH := 15., 1013., 0., 0., 0., 12.
 	if c.Weather != nil {
 		w := c.Weather
 		tempMean = w.Temperature
 		if w.TempMax != 0 || w.TempMin != 0 {
 			tempMean = (w.TempMax + w.TempMin) / 2
 		}
-		pressure = w.PressureMSL
+		if w.PressureMSL > 0 {
+			pressure = w.PressureMSL
+		}
 		if w.PressureMinMSL != 0 && w.PressureMaxMSL != 0 {
 			pressure = (w.PressureMinMSL + w.PressureMaxMSL) / 2
 		}
@@ -88,7 +92,10 @@ func FeaturesFromConditions(c *model.Conditions) []float64 {
 		if w.UVMax > 0 {
 			uv = w.UVMax
 		}
-		daylightH = w.DaylightSeconds / 3600
+		exposure = w.Exposure
+		if w.DaylightKnown || w.DaylightSeconds > 0 {
+			daylightH = w.DaylightSeconds / 3600
+		}
 	}
 	var eaqi, pm25, pollen float64
 	if c.AirQuality != nil {
@@ -116,29 +123,35 @@ func FeaturesFromConditions(c *model.Conditions) []float64 {
 			kp = c.SpaceWeather.KpLatest.Kp
 		}
 	}
-	illum, retro, aspects, stress := astroFeatures(c.Astro)
-	return scaleFeatures(idx, tempMean, pressure, precip, wind, uv, daylightH, eaqi, pm25, pollen, kp, illum, retro, aspects, stress)
+	change, rain, gust, trend := exposureFeatures(exposure)
+	return scaleFeatures(idx, tempMean, pressure, precip, wind, uv, daylightH, eaqi, pm25, pollen, kp, change, rain, gust, trend)
 }
 
 // FeaturesFromForecast — вектор признаков на завтра (точка предсказания).
 // Порядок признаков совпадает с FeaturesFromConditions.
 func FeaturesFromForecast(f *model.ForecastDay) []float64 {
 	if f == nil {
-		return scaleFeatures(50, 15, 1013, 0, 10, 3, 12, 20, 10, 0, 2, 0.5, 1, 15, 4)
+		return scaleFeatures(50, 15, 1013, 0, 10, 3, 12, 20, 10, 0, 2, 0, 0, 0, 0)
 	}
 	var idx float64 = 50
 	if f.DayIndex != nil {
 		idx = f.DayIndex.Score
 	}
-	var tempMean, pressure, precip, wind, uv, daylightH float64
+	var exposure *model.Exposure
+	tempMean, pressure, precip, wind, uv, daylightH := 15., 1013., 0., 0., 0., 12.
 	if f.ForecastWeather != nil {
 		w := f.ForecastWeather
 		tempMean = (w.TempMax + w.TempMin) / 2
-		pressure = (w.PressureMaxMSL + w.PressureMinMSL) / 2
+		if w.PressureMinMSL > 0 && w.PressureMaxMSL >= w.PressureMinMSL {
+			pressure = (w.PressureMaxMSL + w.PressureMinMSL) / 2
+		}
 		precip = w.PrecipSum
 		wind = w.WindMax
 		uv = w.UVMax
-		daylightH = w.DaylightSeconds / 3600
+		exposure = w.Exposure
+		if w.DaylightKnown || w.DaylightSeconds > 0 {
+			daylightH = w.DaylightSeconds / 3600
+		}
 	}
 	var eaqi, pm25, pollen float64
 	if f.AQForecast != nil {
@@ -146,14 +159,15 @@ func FeaturesFromForecast(f *model.ForecastDay) []float64 {
 		pm25 = f.AQForecast.PM25
 		pollen = f.AQForecast.PollenSum
 	}
-	illum, retro, aspects, stress := astroFeatures(f.Astro)
-	return scaleFeatures(idx, tempMean, pressure, precip, wind, uv, daylightH, eaqi, pm25, pollen, f.KpAssumed, illum, retro, aspects, stress)
+	change, rain, gust, trend := exposureFeatures(exposure)
+	return scaleFeatures(idx, tempMean, pressure, precip, wind, uv, daylightH, eaqi, pm25, pollen, f.KpAssumed, change, rain, gust, trend)
 }
 
 // TrainSample — обучающая пара: вектор признаков дня → оценка пользователя.
 type TrainSample struct {
-	X []float64
-	Y float64
+	Day, Submitted string
+	X              []float64
+	Y              float64
 }
 
 // Prediction — предсказанное самочувствие на завтра.
@@ -167,6 +181,7 @@ type Prediction struct {
 
 // ModelInfo — как получено предсказание (для прозрачности ответа).
 type ModelInfo struct {
+	Replay     *ReplayMetrics     `json:"historical_replay,omitempty"`
 	Samples    int                `json:"samples"`
 	R2         float64            `json:"r2,omitempty"`      // hold-out R², только для регрессии с валидацией
 	MAE        float64            `json:"mae,omitempty"`     // средняя ошибка на отложенных оценках

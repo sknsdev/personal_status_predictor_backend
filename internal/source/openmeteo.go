@@ -11,16 +11,16 @@ import (
 const omForecastURL = "https://api.open-meteo.com/v1/forecast"
 
 // FetchWeather — текущая погода + тренд давления + световой день.
-// past_days=1 нужен, чтобы вычислить перепад давления за 3 часа (метеопатический фактор).
+// past_days=2 нужен, чтобы вычислить перепад давления за 3 часа (метеопатический фактор).
 func (c *Client) FetchWeather(ctx context.Context, lat, lon float64) (*model.Weather, error) {
 	u := fmt.Sprintf(
 		"%s?latitude=%s&longitude=%s"+
 			"&current=temperature_2m,relative_humidity_2m,apparent_temperature,surface_pressure,pressure_msl,"+
 			"wind_speed_10m,wind_gusts_10m,wind_direction_10m,cloud_cover,precipitation,weather_code,uv_index"+
-			"&hourly=surface_pressure"+
+			hourlyExposure+",surface_pressure"+
 			"&daily=sunrise,sunset,daylight_duration,temperature_2m_max,temperature_2m_min,"+
 			"pressure_msl_max,pressure_msl_min,precipitation_sum,wind_speed_10m_max,uv_index_max,relative_humidity_2m_mean"+
-			"&past_days=1&forecast_days=2&timezone=auto",
+			"&past_days=2&forecast_days=2&timezone=auto",
 		omForecastURL, fnum(lat), fnum(lon))
 
 	var r struct {
@@ -42,22 +42,22 @@ func (c *Client) FetchWeather(ctx context.Context, lat, lon float64) (*model.Wea
 			UVIndex          float64 `json:"uv_index"`
 		} `json:"current"`
 		Hourly struct {
-			Time            []string  `json:"time"`
+			hourlyWeather
 			SurfacePressure []float64 `json:"surface_pressure"`
 		} `json:"hourly"`
 		Daily struct {
-			Time             []string  `json:"time"`
-			Sunrise          []string  `json:"sunrise"`
-			Sunset           []string  `json:"sunset"`
-			DaylightDuration []float64 `json:"daylight_duration"`
-			TempMax          []float64 `json:"temperature_2m_max"`
-			TempMin          []float64 `json:"temperature_2m_min"`
-			PressureMax      []float64 `json:"pressure_msl_max"`
-			PressureMin      []float64 `json:"pressure_msl_min"`
-			PrecipSum        []float64 `json:"precipitation_sum"`
-			WindMax          []float64 `json:"wind_speed_10m_max"`
-			UVMax            []float64 `json:"uv_index_max"`
-			HumidityMean     []float64 `json:"relative_humidity_2m_mean"`
+			Time             []string   `json:"time"`
+			Sunrise          []string   `json:"sunrise"`
+			Sunset           []string   `json:"sunset"`
+			DaylightDuration []*float64 `json:"daylight_duration"`
+			TempMax          []float64  `json:"temperature_2m_max"`
+			TempMin          []float64  `json:"temperature_2m_min"`
+			PressureMax      []float64  `json:"pressure_msl_max"`
+			PressureMin      []float64  `json:"pressure_msl_min"`
+			PrecipSum        []float64  `json:"precipitation_sum"`
+			WindMax          []float64  `json:"wind_speed_10m_max"`
+			UVMax            []float64  `json:"uv_index_max"`
+			HumidityMean     []float64  `json:"relative_humidity_2m_mean"`
 		} `json:"daily"`
 	}
 	if err := getJSON(ctx, c.http, u, &r); err != nil {
@@ -93,18 +93,24 @@ func (c *Client) FetchWeather(ctx context.Context, lat, lon float64) (*model.Wea
 
 	// сегодняшние дневные значения
 	today := nowN.Format(dayLayout)
+	w.Exposure = r.Hourly.day(today)
 	for i, d := range r.Daily.Time {
-		if d == today && i < len(r.Daily.Sunrise) {
-			w.Sunrise = r.Daily.Sunrise[i]
-			w.Sunset = r.Daily.Sunset[i]
-			if i < len(r.Daily.DaylightDuration) {
-				w.DaylightSeconds = r.Daily.DaylightDuration[i]
+		if d == today {
+			if i < len(r.Daily.Sunrise) {
+				w.Sunrise = r.Daily.Sunrise[i]
 			}
-			if i < len(r.Daily.TempMax) {
+			if i < len(r.Daily.Sunset) {
+				w.Sunset = r.Daily.Sunset[i]
+			}
+			if i < len(r.Daily.DaylightDuration) && r.Daily.DaylightDuration[i] != nil {
+				w.DaylightKnown = true
+				w.DaylightSeconds = *r.Daily.DaylightDuration[i]
+			}
+			if i < len(r.Daily.TempMax) && i < len(r.Daily.TempMin) {
 				w.TempMax = r.Daily.TempMax[i]
 				w.TempMin = r.Daily.TempMin[i]
 			}
-			if i < len(r.Daily.PressureMax) {
+			if i < len(r.Daily.PressureMax) && i < len(r.Daily.PressureMin) {
 				w.PressureMaxMSL = r.Daily.PressureMax[i]
 				w.PressureMinMSL = r.Daily.PressureMin[i]
 			}

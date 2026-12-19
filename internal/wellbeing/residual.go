@@ -20,12 +20,13 @@ type ResidualPair struct {
 // ResidualModel — личная ridge-модель поверх z-нормированных фичей NormFeatures.
 // W обучен на z-векторах; Adjust сам нормирует вход через Mean/Std.
 type ResidualModel struct {
-	Norms     NormSet
-	Mean, Std []float64 // z-нормировка фичей по истории юзера (Std floor 1e-6)
-	W         []float64 // ridge λ=2 (ridgeLambda из predict.go)
-	N         int
-	R2, MAE   float64 // hold-out на остатках: h=n/4, max 5
-	Trust     float64
+	Norms      NormSet
+	Mean, Std  []float64 // z-нормировка фичей по истории юзера (Std floor 1e-6)
+	W          []float64 // ridge λ=2 (ridgeLambda из predict.go)
+	N          int
+	R2, MAE    float64 // hold-out на остатках: h=n/4, max 5
+	Trust      float64
+	OffsetOnly bool
 }
 
 // clamp01 — обрезка в [0, 1].
@@ -55,17 +56,17 @@ func (m *ResidualModel) zscale(x []float64) []float64 {
 		if sd <= 0 {
 			sd = 1
 		}
-		out[i] = (x[i] - m.Mean[i]) / sd
+		if sd > 1e-6 {
+			out[i] = max(-4, min(4, (x[i]-m.Mean[i])/sd))
+		}
 	}
 	return out
 }
 
 // CalibrateResiduals — обучение остаточной модели.
-// Порядок: z-нормировка фичей по Mean/Std ВСЕХ пар → честный hold-out по
-// времени (h=n/4, max 5, при n≥8) → Trust → финальный ridge на всех парах
-// (как в Predict: валидация на train-части, модель — на всей истории).
-// Trust: 0 при n<8; при 8≤n<16 домножается на (n−7)/9; всегда × clamp(R2/0.2,
-// 0, 1); R2≤0 → Trust=0. Пустые pairs → nil-безопасная модель с Trust=0.
+// Проверяем на последних датах с нормировкой по обучающей части.
+// Сравниваем с отсутствием поправки и личным средним остатком.
+// После проверки пересчитываем нормировку и веса по всей истории.
 func CalibrateResiduals(pairs []ResidualPair, norms NormSet) *ResidualModel {
 	m := &ResidualModel{Norms: norms, N: len(pairs)}
 	n := len(pairs)
@@ -74,29 +75,31 @@ func CalibrateResiduals(pairs []ResidualPair, norms NormSet) *ResidualModel {
 	}
 	d := len(pairs[0].X)
 
-	// z-нормировка по Mean/Std всех пар (популяционная σ, floor 1e-6)
-	m.Mean = make([]float64, d)
-	m.Std = make([]float64, d)
-	for _, p := range pairs {
-		for i := 0; i < d && i < len(p.X); i++ {
-			m.Mean[i] += p.X[i]
-		}
-	}
-	for i := range m.Mean {
-		m.Mean[i] /= float64(n)
-	}
-	for _, p := range pairs {
-		for i := 0; i < d && i < len(p.X); i++ {
-			m.Std[i] += (p.X[i] - m.Mean[i]) * (p.X[i] - m.Mean[i])
-		}
-	}
-	for i := range m.Std {
-		m.Std[i] = math.Sqrt(m.Std[i] / float64(n))
-		if m.Std[i] < 1e-6 {
-			m.Std[i] = 1e-6
-		}
-	}
+	normalize := func(pairs []ResidualPair) {
 
+		m.Mean = make([]float64, d)
+		m.Std = make([]float64, d)
+		for _, p := range pairs {
+			for i := 0; i < d && i < len(p.X); i++ {
+				m.Mean[i] += p.X[i]
+			}
+		}
+		for i := range m.Mean {
+			m.Mean[i] /= float64(len(pairs))
+		}
+		for _, p := range pairs {
+			for i := 0; i < d && i < len(p.X); i++ {
+				m.Std[i] += (p.X[i] - m.Mean[i]) * (p.X[i] - m.Mean[i])
+			}
+		}
+		for i := range m.Std {
+			m.Std[i] = math.Sqrt(m.Std[i] / float64(len(pairs)))
+			if m.Std[i] < 1e-6 {
+				m.Std[i] = 1e-6
+			}
+		}
+
+	}
 	// hold-out по времени: обучаемся на прошлом, проверяемся на свежих остатках
 	if n >= minResidualSamples {
 		h := n / 4
@@ -105,6 +108,7 @@ func CalibrateResiduals(pairs []ResidualPair, norms NormSet) *ResidualModel {
 		}
 		train, test := pairs[:n-h], pairs[n-h:]
 
+		normalize(train)
 		trainS := make([]TrainSample, len(train))
 		for i, p := range train {
 			trainS[i] = TrainSample{X: m.zscale(p.X), Y: p.Resid}
@@ -112,6 +116,10 @@ func CalibrateResiduals(pairs []ResidualPair, norms NormSet) *ResidualModel {
 		wv := fitRidge(trainS, ridgeLambda)
 
 		var sumAbs, ssRes, ssTot, testMean float64
+		var offset, baseError, offsetError float64
+		for _, p := range train {
+			offset += p.Resid / float64(len(train))
+		}
 		for _, p := range test {
 			testMean += p.Resid
 		}
@@ -120,6 +128,8 @@ func CalibrateResiduals(pairs []ResidualPair, norms NormSet) *ResidualModel {
 			e := dot(wv, m.zscale(p.X))
 			res := p.Resid - e
 			sumAbs += math.Abs(res)
+			baseError += math.Abs(p.Resid)
+			offsetError += math.Abs(p.Resid - offset)
 			ssRes += res * res
 			dm := p.Resid - testMean
 			ssTot += dm * dm
@@ -136,37 +146,46 @@ func CalibrateResiduals(pairs []ResidualPair, norms NormSet) *ResidualModel {
 		if n < 16 {
 			size = (float64(n) - 7) / 9
 		}
-		m.Trust = size * clamp01(m.R2/0.2) // R2 ≤ 0 → Trust = 0
+		if sumAbs < baseError && sumAbs <= offsetError {
+			m.Trust = size * clamp01(m.R2/0.2)
+		}
+		// Устойчивый личный сдвиг полезен и при постоянном остатке (R² не определён).
+		if m.Trust == 0 && math.Abs(offset) >= 3 && offsetError < 0.85*baseError {
+			m.OffsetOnly = true
+			m.Trust = size
+			m.MAE = offsetError / float64(len(test))
+		}
 	}
 
 	// финальные веса — на всей истории
+	normalize(pairs)
 	all := make([]TrainSample, n)
 	for i, p := range pairs {
 		all[i] = TrainSample{X: m.zscale(p.X), Y: p.Resid}
 	}
 	m.W = fitRidge(all, ridgeLambda)
+	if m.OffsetOnly && d > 0 {
+		m.W = make([]float64, d)
+		for _, p := range pairs {
+			m.W[0] += p.Resid / float64(n)
+		}
+	}
 	return m
 }
 
 // Adjust — ML-поправка к индексу дня: mlDelta = clamp(Trust × dot(W, z(x)),
-// −15, +10). x — сырой вектор NormFeatures (нормировка внутри).
-// conf: n<8 или Trust==0 → "none"; R2≥0.4 → "high"; R2≥0.2 → "medium";
-// иначе "low".
+// −100, +100). x — сырой вектор NormFeatures (нормировка внутри).
+// Для постоянного сдвига доверие ограничено уровнем low.
 func (m *ResidualModel) Adjust(x []float64) (mlDelta float64, conf string) {
 	if m == nil || m.N < minResidualSamples || m.Trust == 0 || len(m.W) == 0 {
 		return 0, "none"
 	}
 	v := m.Trust * dot(m.W, m.zscale(x))
-	if v > 10 {
-		v = 10
-	}
-	if v < -15 {
-		v = -15
-	}
+	v = max(-100, min(100, v))
 	conf = "low"
-	if m.R2 >= 0.4 {
+	if !m.OffsetOnly && m.N >= 16 && m.MAE <= 12 && m.R2 >= 0.4 {
 		conf = "high"
-	} else if m.R2 >= 0.2 {
+	} else if !m.OffsetOnly && m.R2 >= 0.2 {
 		conf = "medium"
 	}
 	return v, conf

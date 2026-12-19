@@ -11,20 +11,6 @@ import (
 	"psp/internal/model"
 )
 
-// Персональный блок: транзиты текущих тел к натальному Солнцу
-// пользователя и гармония элементов Луны. Дельта объяснима и ограничена,
-// базовый индекс качества дня не меняется.
-
-const (
-	personalHarmonyStep = 2.0  // + за каждый гармоничный транзит (conjunction/sextile/trine)
-	personalHarmonyCap  = 6.0  // потолок гармоничной части
-	personalStressStep  = -3.0 // − за квадрат/оппозицию к натальному Солнцу
-	personalStressCap   = -9.0 // пол стрессовой части
-	personalMoonDelta   = 3.0  // ± за гармонию/напряжение элементов Луны
-	personalDeltaMin    = -12.0
-	personalDeltaMax    = 8.0
-)
-
 // elements — стихия знака по индексу: fire/earth/air/water.
 var elements = [12]string{
 	"fire", "earth", "air", "water", "fire", "earth",
@@ -84,8 +70,7 @@ func SunLongitudeAt(birthDate string) (float64, error) {
 
 // PersonalFor считает персональный блок дня для даты рождения против
 // текущего астро-снапшота a: натальное Солнце, транзитные аспекты к нему,
-// гармония Луны и объяснимая дельта, сдвигающая базовый dayIndex
-// в personal_day_index (0..100).
+// гармония Луны. Физическая оценка не зависит от этих сведений.
 func PersonalFor(birthDate string, dayIndex float64, a *model.Astro) (*model.Personal, error) {
 	if a == nil {
 		return nil, errors.New("astro snapshot is nil")
@@ -116,7 +101,7 @@ func PersonalFor(birthDate string, dayIndex float64, a *model.Astro) (*model.Per
 	}
 
 	p.Aspects = make([]model.AstroAspect, 0, len(points))
-	var harmonyPts, stressPts float64
+
 	for _, pt := range points {
 		sep := math.Abs(norm180(pt.lon - natalLon))
 		for _, d := range aspectDefs {
@@ -128,26 +113,9 @@ func PersonalFor(birthDate string, dayIndex float64, a *model.Astro) (*model.Per
 				Type: d.name, A: pt.name, B: "Sun",
 				Orb: math.Round(orb*100) / 100,
 			})
-			if d.name == "square" || d.name == "opposition" {
-				stressPts += personalStressStep
-			} else {
-				harmonyPts += personalHarmonyStep
-			}
 		}
 	}
-
-	harmonyPts = math.Min(harmonyPts, personalHarmonyCap)
-	stressPts = math.Max(stressPts, personalStressCap)
-
-	delta := harmonyPts + stressPts
 	p.MoonHarmony = harmonyOf(elementOf(a.MoonSign), elementOf(sign))
-	switch p.MoonHarmony {
-	case "harmonious":
-		delta += personalMoonDelta
-	case "tense":
-		delta -= personalMoonDelta
-	}
-	p.Delta = clamp(delta, personalDeltaMin, personalDeltaMax)
-	p.PersonalDayIndex = clamp(round1(dayIndex+p.Delta), 0, 100)
+	p.PersonalDayIndex = clamp(dayIndex, 0, 100)
 	return p, nil
 }

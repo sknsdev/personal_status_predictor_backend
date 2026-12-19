@@ -48,7 +48,7 @@ func TestSunLongitudeAtMatchesSunSignAt(t *testing.T) {
 // TestPersonalForDifferentBirthDates — один и тот же астро-снапшот,
 // две даты рождения: Марс стоит ровно в квадрате (90°) к натальному
 // Солнцу Льва и одновременно в трине (~120°) к натальному Солнцу
-// Козерога — персональные индексы обязаны разойтись.
+// Козерога — аспекты различаются, физическая оценка одинакова.
 func TestPersonalForDifferentBirthDates(t *testing.T) {
 	lonA, err := SunLongitudeAt("1990-08-01") // Leo, ~128.98°
 	if err != nil {
@@ -82,13 +82,6 @@ func TestPersonalForDifferentBirthDates(t *testing.T) {
 		t.Fatalf("natal signs: %q / %q, want Leo / Capricorn", pA.SunSign, pB.SunSign)
 	}
 
-	// Лев: квадрат Марса −3, Луна-вода против огня −3 → дельта −6.
-	if pA.Delta != -6 {
-		t.Errorf("Leo delta = %v, want -6", pA.Delta)
-	}
-	if pA.PersonalDayIndex != 44 {
-		t.Errorf("Leo personal_day_index = %v, want 44", pA.PersonalDayIndex)
-	}
 	if pA.MoonHarmony != "tense" {
 		t.Errorf("Leo moon_harmony = %q, want tense", pA.MoonHarmony)
 	}
@@ -96,13 +89,6 @@ func TestPersonalForDifferentBirthDates(t *testing.T) {
 		t.Errorf("Leo aspects = %+v, want one exact Mars square to natal Sun", pA.Aspects)
 	}
 
-	// Козерог: трин Марса +2, Луна-вода к земле +3 → дельта +5.
-	if pB.Delta != 5 {
-		t.Errorf("Capricorn delta = %v, want +5", pB.Delta)
-	}
-	if pB.PersonalDayIndex != 55 {
-		t.Errorf("Capricorn personal_day_index = %v, want 55", pB.PersonalDayIndex)
-	}
 	if pB.MoonHarmony != "harmonious" {
 		t.Errorf("Capricorn moon_harmony = %q, want harmonious", pB.MoonHarmony)
 	}
@@ -113,9 +99,8 @@ func TestPersonalForDifferentBirthDates(t *testing.T) {
 		t.Errorf("Capricorn trine orb = %v, want ~1.39", orb)
 	}
 
-	if pA.Delta == pB.Delta || pA.PersonalDayIndex == pB.PersonalDayIndex {
-		t.Fatalf("same astro input must personalize: delta %v vs %v, index %v vs %v",
-			pA.Delta, pB.Delta, pA.PersonalDayIndex, pB.PersonalDayIndex)
+	if pA.Delta != 0 || pB.Delta != 0 || pA.PersonalDayIndex != 50 || pB.PersonalDayIndex != 50 {
+		t.Fatal("birth date affected physical score")
 	}
 }
 
@@ -162,82 +147,17 @@ func TestHarmonyOfAllSignPairs(t *testing.T) {
 	}
 }
 
-// TestPersonalForDeltaCaps — потолки частей дельты и общий клэмп.
-func TestPersonalForDeltaCaps(t *testing.T) {
-	natalLon, err := SunLongitudeAt("1990-04-05") // Aries
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	neutral := norm360(natalLon + 45) // 45° — не аспект ни к чему
-	makeAstro := func(moonSign string, bodyOffsets ...float64) *model.Astro {
-		bodies := make([]model.AstroBody, len(bodyOffsets))
-		for i, off := range bodyOffsets {
-			lon := norm360(natalLon + off)
-			bodies[i] = model.AstroBody{Name: "Mars", Longitude: lon, Sign: signOf(lon)}
+func TestPhysicalScoreIndependentOfTransits(t *testing.T) {
+	for _, score := range []float64{0, 5, 50, 95, 100} {
+		for _, sign := range signs {
+			p, err := PersonalFor("1990-08-01", score, &model.Astro{MoonSign: sign})
+			if err != nil || p.Delta != 0 || p.PersonalDayIndex != score {
+				t.Fatal(p, err)
+			}
 		}
-		return &model.Astro{
-			SunLongitude: neutral, SunSign: signOf(neutral),
-			MoonLongitude: neutral, MoonSign: moonSign,
-			Bodies: bodies,
-		}
-	}
-
-	// 4 трина = +8, но потолок гармоничной части +6.
-	p, err := PersonalFor("1990-04-05", 50, makeAstro("", 120, 120, 120, 120))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.Delta != 6 {
-		t.Errorf("harmony cap: delta = %v, want 6", p.Delta)
-	}
-	// та же картина + гармоничная Луна: 6+3=9 → общий клэмп +8.
-	p, err = PersonalFor("1990-04-05", 50, makeAstro("Leo", 120, 120, 120, 120))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.Delta != 8 {
-		t.Errorf("total clamp: delta = %v, want 8", p.Delta)
-	}
-	if p.MoonHarmony != "harmonious" {
-		t.Errorf("moon_harmony = %q, want harmonious", p.MoonHarmony)
-	}
-
-	// 4 квадрата = −12, но потолок стрессовой части −9.
-	p, err = PersonalFor("1990-04-05", 50, makeAstro("", 90, 90, 90, 90))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.Delta != -9 {
-		t.Errorf("stress cap: delta = %v, want -9", p.Delta)
-	}
-	// 4 квадрата + напряжённая Луна: −9−3=−12 — нижняя граница клэмпа.
-	p, err = PersonalFor("1990-04-05", 5, makeAstro("Cancer", 90, 90, 90, 90))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.Delta != -12 {
-		t.Errorf("stress + moon clamp: delta = %v, want -12", p.Delta)
-	}
-	if p.MoonHarmony != "tense" {
-		t.Errorf("moon_harmony = %q, want tense", p.MoonHarmony)
-	}
-	if p.PersonalDayIndex != 0 {
-		t.Errorf("personal_day_index = %v, want 0 (5-12 clamped)", p.PersonalDayIndex)
-	}
-
-	// индекс сверху: 95+8=103 → 100.
-	p, err = PersonalFor("1990-04-05", 95, makeAstro("Leo", 120, 120, 120, 120))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.PersonalDayIndex != 100 {
-		t.Errorf("personal_day_index = %v, want 100 (95+8 clamped)", p.PersonalDayIndex)
 	}
 }
 
-// TestPersonalForOrbBoundary — орбис 6° включительно, за границей аспект
-// не собирается.
 func TestPersonalForOrbBoundary(t *testing.T) {
 	natalLon, err := SunLongitudeAt("1990-04-05")
 	if err != nil {
@@ -302,8 +222,8 @@ func TestPersonalForRealSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Delta < -12 || p.Delta > 8 {
-		t.Errorf("delta %v out of [-12,+8]", p.Delta)
+	if p.Delta != 0 {
+		t.Errorf("delta %v want zero", p.Delta)
 	}
 	if p.PersonalDayIndex < 0 || p.PersonalDayIndex > 100 {
 		t.Errorf("personal_day_index %v out of [0,100]", p.PersonalDayIndex)

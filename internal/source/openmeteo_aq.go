@@ -23,19 +23,14 @@ func (c *Client) FetchAirQuality(ctx context.Context, lat, lon float64) (*model.
 	var r struct {
 		UTCOffsetSeconds int `json:"utc_offset_seconds"`
 		Hourly           struct {
-			Time          []string  `json:"time"`
-			PM10          []float64 `json:"pm10"`
-			PM25          []float64 `json:"pm2_5"`
-			CO            []float64 `json:"carbon_monoxide"`
-			NO2           []float64 `json:"nitrogen_dioxide"`
-			SO2           []float64 `json:"sulphur_dioxide"`
-			Ozone         []float64 `json:"ozone"`
-			Dust          []float64 `json:"dust"`
-			EuropeanAQI   []float64 `json:"european_aqi"`
-			AlderPollen   []float64 `json:"alder_pollen"`
-			BirchPollen   []float64 `json:"birch_pollen"`
-			GrassPollen   []float64 `json:"grass_pollen"`
-			RagweedPollen []float64 `json:"ragweed_pollen"`
+			PM10 []float64 `json:"pm10"`
+
+			CO    []float64 `json:"carbon_monoxide"`
+			NO2   []float64 `json:"nitrogen_dioxide"`
+			SO2   []float64 `json:"sulphur_dioxide"`
+			Ozone []float64 `json:"ozone"`
+			Dust  []float64 `json:"dust"`
+			HourlyAir
 		} `json:"hourly"`
 	}
 	if err := getJSON(ctx, c.http, u, &r); err != nil {
@@ -57,9 +52,9 @@ func (c *Client) FetchAirQuality(ctx context.Context, lat, lon float64) (*model.
 
 	aq := &model.AirQuality{
 		Time:        r.Hourly.Time[idx],
-		PM25:        at(r.Hourly.PM25),
+		PM25:        sample(r.Hourly.PM25, idx),
 		PM10:        at(r.Hourly.PM10),
-		EuropeanAQI: at(r.Hourly.EuropeanAQI),
+		EuropeanAQI: sample(r.Hourly.EuropeanAQI, idx),
 		Ozone:       at(r.Hourly.Ozone),
 		NO2:         at(r.Hourly.NO2),
 		SO2:         at(r.Hourly.SO2),
@@ -72,28 +67,9 @@ func (c *Client) FetchAirQuality(ctx context.Context, lat, lon float64) (*model.
 	// качества дня опирается на них, а не на текущий час, иначе утренний
 	// «чистый» срез резко расходится с прогнозом накануне.
 	today := nowN.Format("2006-01-02")
-	var (
-		dayEAQISum, dayPM25Sum, dayPollenMax float64
-		dayN                                 int
-	)
-	for i, ts := range r.Hourly.Time {
-		if len(ts) < 10 || ts[:10] != today {
-			continue
-		}
-		dayN++
-		dayEAQISum += atOr(r.Hourly.EuropeanAQI, i)
-		dayPM25Sum += atOr(r.Hourly.PM25, i)
-		pollen := atOr(r.Hourly.AlderPollen, i) + atOr(r.Hourly.BirchPollen, i) +
-			atOr(r.Hourly.GrassPollen, i) + atOr(r.Hourly.RagweedPollen, i)
-		if pollen > dayPollenMax {
-			dayPollenMax = pollen
-		}
-	}
-	if dayN > 0 {
-		aq.DayEAQI = dayEAQISum / float64(dayN)
-		aq.DayPM25 = dayPM25Sum / float64(dayN)
-		aq.DayPollenMax = dayPollenMax
-	}
+	days, _ := r.Hourly.days()
+	day := days[today]
+	aq.DayEAQI, aq.DayPM25, aq.DayPollenMax = day.EAQI, day.PM25, day.Pollen
 
 	// пыльца: включаем только ненулевые типы (вне сезона поле пустое)
 	pollen := map[string]float64{

@@ -33,11 +33,7 @@ func obsAt(t time.Time, c *model.Conditions) store.Observation {
 //	пыльца — максимум сумм снапшотов; Kp — максимум ИПГ/SWPC;
 //	daylight — константа дня из снапшота.
 //
-// day_index: давление в норме (|1015−1013|−8 < 0 → 0), температура
-// (15+9)/2 = 12 без морозов/жары, тренд (1020−1009)/2 = 5.5 → (5.5−1.5)×4
-// = 16 → потолок 12, осадки 1.0×1.2 = 1.2, AQI (30−20)×0.25 = 2.5,
-// пыльца (50−30)/8 = 2.5, Kp (4−3)×3 = 3 → 100−12−1.2−2.5−2.5−3 = 78.8
-// → округление 79.
+// Штрафы за прохладу 2.9, перепад 12, осадки 1.2 и воздух 5 дают 78.9.
 func TestAggregateDay(t *testing.T) {
 	base := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	obs := []store.Observation{
@@ -199,4 +195,23 @@ func TestRollupEqual(t *testing.T) {
 	mut(func(c *store.DayRollup) { c.PrecipSum = 1.1 })
 	mut(func(c *store.DayRollup) { c.DayIndex = nil })
 	mut(func(c *store.DayRollup) { other := 81; c.DayIndex = &other })
+}
+
+func TestRollupDailyInputs(t *testing.T) {
+	c := &model.Conditions{Weather: &model.Weather{Temperature: 16, PressureMSL: 1013, DaylightSeconds: 36000, Humidity: 55, HumidityMean: 80, WindMax: 45, UVMax: 9, PrecipSum: 5}, AirQuality: &model.AirQuality{DayEAQI: 60, DayPM25: 45, DayPollenMax: 70}}
+	now := time.Now()
+	r := aggregateDay(1, "2026-12-01", []store.Observation{obsAt(now, c), obsAt(now.Add(time.Hour), c)})
+	// 100 - 2 - 7.5 - 4 - 6 - 15 = 65.5
+	if r.DayIndex == nil || *r.DayIndex != 66 || r.PrecipSum != 5 {
+		t.Fatalf("got %v, want 66, rollup %+v", dayIndexFromRollup(&r, nil, false, nil), r)
+	}
+}
+
+func TestRollupExposure(t *testing.T) {
+	feels, sun := -5., 0.
+	c := &model.Conditions{Weather: &model.Weather{Temperature: 2, Humidity: 94, WindSpeed: 29, PrecipSum: 5, PressureMSL: 1013, DaylightSeconds: 36000, Exposure: &model.Exposure{Apparent: &feels, Sunshine: &sun, RainHours: 12}}}
+	r := aggregateDay(1, "2026-12-01", []store.Observation{obsAt(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC), c)})
+	if r.DayIndex == nil || *r.DayIndex != 56 {
+		t.Fatalf("expected 56 after history rounding: %+v", r)
+	}
 }

@@ -82,12 +82,12 @@ func TestAdjustClamps(t *testing.T) {
 		Mean: []float64{0, 0}, Std: []float64{1, 1},
 		W: []float64{0, 100}, N: 30, R2: 0.5, Trust: 1,
 	}
-	if d, _ := m.Adjust([]float64{1, 5}); d != 10 {
-		t.Fatalf("mlDelta = %v, want clamp to +10", d)
+	if d, _ := m.Adjust([]float64{1, 5}); d != 100 {
+		t.Fatalf("mlDelta = %v, want clamp to +100", d)
 	}
 	m.W = []float64{0, -100}
-	if d, _ := m.Adjust([]float64{1, 5}); d != -15 {
-		t.Fatalf("mlDelta = %v, want clamp to -15", d)
+	if d, _ := m.Adjust([]float64{1, 5}); d != -100 {
+		t.Fatalf("mlDelta = %v, want clamp to -100", d)
 	}
 }
 

@@ -78,21 +78,21 @@ func (s *Server) maybeDigest(ctx context.Context, u model.User) {
 
 	conds := s.agg.Conditions(ctx, u.Latitude, u.Longitude)
 
+	if conds.DayIndex == nil {
+		return
+	}
 	type factor struct {
 		ID    string  `json:"id"`
 		Label string  `json:"label"`
 		Delta float64 `json:"delta"`
 	}
-	var factors []factor
-	if conds.DayIndex != nil {
-		factors = make([]factor, 0, len(conds.DayIndex.Factors))
-		for _, f := range conds.DayIndex.Factors {
-			factors = append(factors, factor{
-				ID:    f.Name,
-				Label: i18n.FactorLabel(u.Locale, f.Name),
-				Delta: f.Delta,
-			})
-		}
+	factors := make([]factor, 0, len(conds.DayIndex.Factors))
+	for _, f := range conds.DayIndex.Factors {
+		factors = append(factors, factor{
+			ID:    f.Name,
+			Label: i18n.FactorLabel(u.Locale, f.Name),
+			Delta: f.Delta,
+		})
 	}
 
 	payload := map[string]any{
@@ -101,8 +101,11 @@ func (s *Server) maybeDigest(ctx context.Context, u model.User) {
 		"local_date": today,
 		"language":   u.Locale,
 		"day_index": map[string]any{
-			"score":   scoreOf(conds),
-			"factors": factors,
+			"score":      conds.DayIndex.Score,
+			"components": conds.DayIndex.Components,
+			"band":       conds.DayIndex.Band,
+			"coverage":   conds.DayIndex.Coverage,
+			"factors":    factors,
 		},
 		"prompt": i18n.Message(u.Locale, "digest_prompt"),
 	}
@@ -137,11 +140,4 @@ func (s *Server) maybeDigest(ctx context.Context, u model.User) {
 	}
 	metrics.ObserveDigest("ok")
 	log.Printf("digest: user %d (%s) sent for %s", u.ID, u.Name, today)
-}
-
-func scoreOf(c *model.Conditions) float64 {
-	if c.DayIndex != nil {
-		return c.DayIndex.Score
-	}
-	return 0
 }

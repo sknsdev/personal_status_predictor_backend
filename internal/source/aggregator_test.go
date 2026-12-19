@@ -67,6 +67,9 @@ func TestConditionsAllFail(t *testing.T) {
 	if conds.Weather != nil {
 		t.Fatal("no weather expected")
 	}
+	if conds.DayIndex != nil {
+		t.Fatal("no score when all sources fail")
+	}
 	if len(conds.Errors) != 2 {
 		t.Fatalf("two errors expected, got %v", conds.Errors)
 	}

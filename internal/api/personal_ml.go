@@ -18,8 +18,7 @@ import (
 // «день → (оценка − day_index этого дня)»: она выучивает ИНДИВИДУАЛЬНУЮ
 // чувствительность пользователя к отклонениям условий от норм — давлению
 // относительно его личной скользящей нормы, температуре относительно
-// сезонной нормы, воздуху и геомагнитике. Астро-дельта остаётся отдельным
-// слагаемым; итог: delta = астро + ml_delta.
+// сезонной нормы, воздуху и геомагнитике. Астрология в расчёт не входит.
 
 // mlCacheTTL — время жизни кэша личной модели: честный компромисс между
 // свежестью оценок и числом походов в БД.
@@ -129,7 +128,13 @@ func rollupAgg(r store.DayRollup) wellbeing.DayAgg {
 // applyML — слияние ML-поправки в персональный блок. Чистая функция
 // (тестируется без БД): обновляет дельту, индекс и метаданные модели.
 func applyML(p *model.Personal, dayIndex float64, m *wellbeing.ResidualModel, x []float64) {
-	if m == nil || p == nil {
+	if p == nil {
+		return
+	}
+	p.Delta = 0
+	p.PersonalDayIndex = dayIndex
+	p.MlConfidence = "none"
+	if m == nil {
 		return
 	}
 	mlDelta, conf := m.Adjust(x)
@@ -137,8 +142,8 @@ func applyML(p *model.Personal, dayIndex float64, m *wellbeing.ResidualModel, x 
 	p.MlSamples = m.N
 	p.MlConfidence = conf
 	p.NormMode = m.Norms.PressureMode
-	p.Delta = clampF(p.Delta+mlDelta, -20, 15)
-	p.PersonalDayIndex = clampF(dayIndex+p.Delta, 0, 100)
+	p.Delta = round1(clampF(p.MlDelta, -dayIndex, 100-dayIndex))
+	p.PersonalDayIndex = round1(clampF(dayIndex+p.Delta, 0, 100))
 }
 
 func clampF(v, lo, hi float64) float64 {

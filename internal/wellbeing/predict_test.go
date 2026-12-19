@@ -2,6 +2,7 @@ package wellbeing
 
 import (
 	"math"
+	"psp/internal/model"
 	"testing"
 )
 
@@ -117,7 +118,7 @@ func TestCoreIndexPerfectDay(t *testing.T) {
 	// комфортный день без штрафов
 	idx := coreIndex(coreVals{
 		pressureMSL: 1013, tempMean: 20, humidity: 50, wind: 5,
-		uv: 3, daylightH: 12, eaqi: 15, pm25: 5, kp: 1,
+		uv: 3, daylightH: 12, eaqi: 15, pm25: 5, hasWeather: true, hasDaylight: true, hasAir: true,
 	})
 	if idx.Score != 100 {
 		t.Fatalf("score = %v, want 100 (factors: %+v)", idx.Score, idx.Factors)
@@ -128,7 +129,7 @@ func TestCoreIndexPenalties(t *testing.T) {
 	idx := coreIndex(coreVals{
 		pressureMSL: 990, trendAbs: 6, tempMean: -15, humidity: 95,
 		wind: 40, uv: 9, daylightH: 6, eaqi: 90, pm25: 60,
-		pollen: 200, kp: 7, xrayBall: 5, quakes: 3,
+		pollen: 200, hasWeather: true, hasDaylight: true, hasAir: true, exposure: &model.Exposure{TempChange: 16},
 	})
 	if idx.Score >= 30 {
 		t.Fatalf("score = %v, want very low", idx.Score)
