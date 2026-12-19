@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"time"
+
+	"psp/internal/model"
 )
 
 // postRating — самооценка самочувствия 0-100 (одна на МЕСТНЫЙ день подачи,
@@ -21,17 +23,19 @@ func (s *Server) postRating(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	var req struct {
-		Value    int    `json:"value"`
-		Note     string `json:"note"`
-		RatedAt  string `json:"rated_at"`  // RFC3339, опционально — момент подачи задним числом
-		RatedFor string `json:"rated_for"` // YYYY-MM-DD, опционально — день, к которому относится оценка
+		Checklist *model.Checklist `json:"checklist"`
+		Value     *int             `json:"value"`
+		Note      string           `json:"note"`
+		RatedAt   string           `json:"rated_at"`  // RFC3339, опционально — момент подачи задним числом
+		RatedFor  string           `json:"rated_for"` // YYYY-MM-DD, опционально — день, к которому относится оценка
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		s.failUser(w, r, u, http.StatusBadRequest, "invalid_json")
 		return
 	}
-	if req.Value < 0 || req.Value > 100 {
+	if req.Value == nil || *req.Value < 0 || *req.Value > 100 {
 		s.failUser(w, r, u, http.StatusBadRequest, "value_range")
 		return
 	}
@@ -50,7 +54,15 @@ func (s *Server) postRating(w http.ResponseWriter, r *http.Request) {
 		s.failUser(w, r, u, http.StatusBadRequest, "rated_for_invalid")
 		return
 	}
-	rt, err := s.store.UpsertRating(r.Context(), id, req.Value, req.Note, ratedAt, ratedFor, u.Timezone)
+	if req.Checklist != nil {
+		if req.RatedFor == "" {
+			ratedFor = ratedAt.In(userLocation(u.Timezone)).Format(time.DateOnly)
+		}
+		if !s.validChecklist(w, r, u, ratedFor, *req.Checklist) {
+			return
+		}
+	}
+	rt, err := s.store.UpsertRatingWithDiary(r.Context(), id, *req.Value, req.Note, ratedAt, ratedFor, u.Timezone, req.Checklist)
 	if err != nil {
 		s.failUser(w, r, u, http.StatusInternalServerError, "internal")
 		return

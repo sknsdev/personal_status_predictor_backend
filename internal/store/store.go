@@ -461,11 +461,27 @@ func dayInLocation(t time.Time, tz string) string {
 // «за вчера», миграция 006 бэкфиллит его из rated_on); пусто — день rated_at.
 // Дни считаются в таймзоне пользователя.
 func (s *Store) UpsertRating(ctx context.Context, userID int64, value int, note string, ratedAt time.Time, ratedFor, tz string) (*model.Rating, error) {
+	return s.UpsertRatingWithDiary(ctx, userID, value, note, ratedAt, ratedFor, tz, nil)
+}
+
+// UpsertRatingWithDiary keeps consent and symptom data out of generic rating exports.
+func (s *Store) UpsertRatingWithDiary(ctx context.Context, userID int64, value int, note string, ratedAt time.Time, ratedFor, tz string, check *model.Checklist) (*model.Rating, error) {
 	ratedOn := dayInLocation(ratedAt, tz)
 	if ratedFor == "" {
 		ratedFor = ratedOn
 	}
-	row := s.pool.QueryRow(ctx,
+	query := s.pool.QueryRow
+	var tx pgx.Tx
+	if check != nil {
+		var err error
+		tx, err = s.pool.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback(ctx)
+		query = tx.QueryRow
+	}
+	row := query(ctx,
 		`INSERT INTO ratings (user_id, value, note, rated_at, rated_on, rated_for)
 		 VALUES ($1, $2, $3, $4, $5, $6)
 		 ON CONFLICT (user_id, rated_on)
@@ -476,6 +492,14 @@ func (s *Store) UpsertRating(ctx context.Context, userID int64, value int, note 
 	rt, err := scanRating(row)
 	if err != nil {
 		return nil, err
+	}
+	if check != nil {
+		if err := saveDiary(ctx, tx, userID, ratedFor, *check); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
 	}
 	return rt, nil
 }

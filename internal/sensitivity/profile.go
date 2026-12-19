@@ -18,22 +18,25 @@ type Profile struct {
 }
 
 type Factor struct {
-	ValidationEffect   *float64    `json:"validation_effect,omitempty"`
-	ValidationInterval *[2]float64 `json:"validation_interval_95,omitempty"`
-	Feature            string      `json:"feature"`
-	Lag                int         `json:"lag_days"`
-	Reliable           bool        `json:"reliable"`
-	Samples            int         `json:"samples"`      // training pairs only
-	ExposedDays        int         `json:"exposed_days"` // training pairs above threshold
-	Threshold          float64     `json:"threshold"`
-	EffectSize         float64     `json:"effect_size"` // mean rating above threshold minus mean at/below
-	Correlation        float64     `json:"correlation"` // Spearman, training pairs
-	AdjustedP          float64     `json:"adjusted_p"`
-	ValidationDays     int         `json:"validation_days"`
-	PredictionGain     float64     `json:"prediction_gain"` // validation MAE improvement over training mean
-	Stable             bool        `json:"stable"`
-	Confidence         string      `json:"confidence"`
-	Direction          string      `json:"direction"`
+	ValidationAbove     int         `json:"validation_above"`
+	ValidationAboveMean float64     `json:"validation_above_mean"`
+	ValidationOtherMean float64     `json:"validation_other_mean"`
+	ValidationEffect    *float64    `json:"validation_effect,omitempty"`
+	ValidationInterval  *[2]float64 `json:"validation_interval_95,omitempty"`
+	Feature             string      `json:"feature"`
+	Lag                 int         `json:"lag_days"`
+	Reliable            bool        `json:"reliable"`
+	Samples             int         `json:"samples"`      // training pairs only
+	ExposedDays         int         `json:"exposed_days"` // training pairs above threshold
+	Threshold           float64     `json:"threshold"`
+	EffectSize          float64     `json:"effect_size"` // mean rating above threshold minus mean at/below
+	Correlation         float64     `json:"correlation"` // Spearman, training pairs
+	AdjustedP           float64     `json:"adjusted_p"`
+	ValidationDays      int         `json:"validation_days"`
+	PredictionGain      float64     `json:"prediction_gain"` // validation MAE improvement over training mean
+	Stable              bool        `json:"stable"`
+	Confidence          string      `json:"confidence"`
+	Direction           string      `json:"direction"`
 }
 
 type pair struct {
@@ -243,6 +246,9 @@ func validate(f *Factor, train, test []pair) {
 		f.Confidence = "insufficient_validation"
 		return
 	}
+	f.ValidationAbove = b.n[1]
+	f.ValidationAboveMean = b.mean(1)
+	f.ValidationOtherMean = b.mean(0)
 	effect := b.diff()
 	f.ValidationEffect = &effect
 	f.ValidationInterval = validationInterval(test, f.Threshold)

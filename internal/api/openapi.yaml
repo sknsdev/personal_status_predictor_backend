@@ -235,6 +235,140 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+  /api/v1/users/{id}/symptoms:
+    get:
+      operationId: listSymptoms
+      summary: Дневник и локализованные справочники
+      tags: [Profile]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+        - name: days
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 730, default: 730 }
+        - name: lang
+          in: query
+          schema: { type: string, enum: [ru, en] }
+      responses:
+        "200":
+          description: Результат
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SymptomHistory" }
+        "400":
+          description: Некорректные данные или отсутствует согласие на запись
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    delete:
+      operationId: clearSymptoms
+      summary: Удалить все записи дневника без удаления оценок
+      tags: [Profile]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "204":
+          description: Изменения сохранены
+        "400":
+          description: Некорректные данные или отсутствует согласие на запись
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/users/{id}/symptoms/{date}:
+    put:
+      operationId: putSymptoms
+      summary: Записать или заменить отметки за местную дату
+      tags: [Profile]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+        - name: date
+          in: path
+          required: true
+          schema: { type: string, format: date }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Checklist" }
+      responses:
+        "204":
+          description: Изменения сохранены
+        "400":
+          description: Некорректные данные или отсутствует согласие на запись
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    delete:
+      operationId: deleteSymptoms
+      summary: Удалить отметки за одну дату
+      tags: [Profile]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+        - name: date
+          in: path
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        "204":
+          description: Изменения сохранены
+        "400":
+          description: Некорректные данные или отсутствует согласие на запись
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/users/{id}/triggers:
+    get:
+      operationId: getTriggers
+      summary: Возможные триггеры по проверочной выборке
+      tags: [Profile]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+        - name: days
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 730, default: 730 }
+        - name: lang
+          in: query
+          schema: { type: string, enum: [ru, en] }
+      responses:
+        "200":
+          description: Результат
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TriggerReport" }
+        "400":
+          description: Некорректные данные или отсутствует согласие на запись
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/users/{id}/health-insights:
+    get:
+      operationId: getHealthInsights
+      summary: Объяснение выявленных связей
+      tags: [Profile]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+        - name: days
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 730, default: 730 }
+        - name: lang
+          in: query
+          schema: { type: string, enum: [ru, en] }
+      responses:
+        "200":
+          description: Результат
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HealthInsights" }
+        "400":
+          description: Некорректные данные или отсутствует согласие на запись
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /api/v1/users/{id}/ratings:
     parameters:
       - $ref: "#/components/parameters/UserId"
@@ -1320,10 +1454,83 @@ components:
         user_id: { type: integer, format: int64 }
         api_token: { type: string }
 
+    Checklist:
+      type: object
+      required: [consent, symptoms]
+      additionalProperties: false
+      properties:
+        consent: { type: boolean, const: true }
+        symptoms:
+          type: array
+          uniqueItems: true
+          description: Пустой массив означает явную отметку об отсутствии симптомов
+          items:
+            type: string
+            enum: [headache, sleepiness, weakness, dizziness, nasal_congestion, sneezing, watery_eyes, itchy_eyes, breathlessness, insomnia, blood_pressure_changes, irritability, joint_pain]
+        circumstances:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum: [poor_sleep, stress, illness, antihistamines, physical_exertion]
+    SymptomHistory:
+      type: object
+      properties:
+        catalog:
+          type: object
+          additionalProperties: { type: object, additionalProperties: { type: string } }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              date: { type: string, format: date }
+              submitted: { type: string, format: date }
+              symptoms: { type: array, items: { type: string } }
+              circumstances: { type: array, items: { type: string } }
+    TriggerReport:
+      type: object
+      properties:
+        rated_days: { type: integer }
+        diary_days: { type: integer }
+        matched_days: { type: integer }
+        symptom_days: { type: object, additionalProperties: { type: integer } }
+        triggers:
+          type: array
+          items:
+            type: object
+            properties:
+              outcome: { type: string }
+              worse_when: { type: string, enum: [above, at_or_below] }
+              factor: { $ref: "#/components/schemas/SensitivityFactor" }
+              above_days: { type: integer }
+              other_days: { type: integer }
+              above_mean: { type: number }
+              other_mean: { type: number }
+              family_p: { type: number }
+    HealthInsights:
+      type: object
+      properties:
+        summary: { type: string }
+        note: { type: string }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              outcome: { type: string }
+              feature: { type: string }
+              lag_days: { type: integer }
+              worse_when: { type: string, enum: [above, at_or_below] }
+              confidence: { type: string }
+              message: { type: string }
+
     RatingInput:
       type: object
       required: [value]
       properties:
+        rated_for: { type: string, format: date }
+        checklist: { $ref: "#/components/schemas/Checklist" }
         value: { type: integer, minimum: 0, maximum: 100 }
         note: { type: string }
         rated_at:
@@ -1704,29 +1911,33 @@ components:
         factors:
           type: array
           items:
-            type: object
-            properties:
-              feature: { type: string }
-              lag_days: { type: integer, minimum: 0, maximum: 3 }
-              samples: { type: integer }
-              exposed_days: { type: integer }
-              threshold: { type: number }
-              effect_size: { type: number }
-              validation_effect: { type: number }
-              validation_interval_95:
-                type: array
-                minItems: 2
-                maxItems: 2
-                items: { type: number }
-              correlation: { type: number }
-              adjusted_p: { type: number }
-              validation_days: { type: integer }
-              prediction_gain: { type: number }
-              direction: { type: string, enum: [unknown, neutral, positive, negative] }
-              confidence: { type: string, enum: [insufficient, insufficient_validation, low, medium, high] }
-              stable: { type: boolean }
-              reliable: { type: boolean }
-
+            $ref: "#/components/schemas/SensitivityFactor"
+    SensitivityFactor:
+      type: object
+      properties:
+        feature: { type: string }
+        lag_days: { type: integer, minimum: 0, maximum: 3 }
+        samples: { type: integer }
+        exposed_days: { type: integer }
+        threshold: { type: number }
+        effect_size: { type: number }
+        validation_effect: { type: number }
+        validation_interval_95:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items: { type: number }
+        correlation: { type: number }
+        adjusted_p: { type: number }
+        validation_above: { type: integer }
+        validation_above_mean: { type: number }
+        validation_other_mean: { type: number }
+        validation_days: { type: integer }
+        prediction_gain: { type: number }
+        direction: { type: string, enum: [unknown, neutral, positive, negative] }
+        confidence: { type: string, enum: [insufficient, insufficient_validation, low, medium, high] }
+        stable: { type: boolean }
+        reliable: { type: boolean }
     PersonalPrediction:
       type: object
       properties:
