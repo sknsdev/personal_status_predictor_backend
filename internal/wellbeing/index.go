@@ -16,6 +16,7 @@ import (
 // Заполняется из текущих условий (Conditions) или из прогноза (ForecastDay).
 // Температура и длительность дня могут быть равны нулю.
 type coreVals struct {
+	storm                   int
 	exposure                *model.Exposure
 	hasAir                  bool
 	hasWeather, hasDaylight bool
@@ -146,6 +147,11 @@ func coreIndex(v coreVals) *model.DayIndex {
 	}
 	remaining = total
 	pen("extreme_load", min(100, limit)-float64(1000-total)/10)
+	// Отдельная эвристическая поправка, не меняющая покрытие погоды.
+	remaining = total
+	if v.storm >= 1 && v.storm <= 5 {
+		pen("geomagnetic_kp", float64(v.storm))
+	}
 	out.Score = float64(total) / 10
 	out.Band = []string{"extreme", "extreme", "very_poor", "poor", "adverse", "fair", "normal", "good", "very_good", "excellent", "excellent"}[total/100]
 	return out
@@ -164,7 +170,7 @@ func DayQualityIndex(c *model.Conditions) *model.DayIndex {
 	if c == nil || (c.Weather == nil && c.AirQuality == nil && c.Fires == nil) {
 		return nil
 	}
-	v := coreVals{}
+	v := coreVals{storm: ObservedStorm(c.SpaceWeather)}
 	if c.Weather != nil {
 		w := c.Weather
 		v.pressureMSL = w.PressureMSL
@@ -301,6 +307,11 @@ func ForecastDayIndex(f *model.ForecastDay, climate *model.ClimateNormals) *mode
 		return nil
 	}
 	v := coreVals{}
+	if f.StormLevel != nil {
+		v.storm = *f.StormLevel
+	} else if f.KpSource == "forecast" {
+		v.storm = StormFromKp(f.KpAssumed)
+	}
 	if climate != nil && climate.NormalPressure > 0 {
 		v.hasClimate = true
 		v.normalTemp = climate.NormalTempC
@@ -329,4 +340,29 @@ func ForecastDayIndex(f *model.ForecastDay, climate *model.ClimateNormals) *mode
 		v.pollen = f.AQForecast.PollenSum
 	}
 	return coreIndex(v)
+}
+
+// StormFromKp is a conservative fallback when NOAA supplies no G level.
+func StormFromKp(kp float64) int {
+	if kp >= 5 && kp <= 9 {
+		return int(kp) - 4
+	}
+	return 0
+}
+
+// ObservedStorm selects one observation, including an explicit quiet G0.
+func ObservedStorm(sw *model.SpaceWeather) int {
+	if sw == nil {
+		return 0
+	}
+	if sw.Scales != nil && sw.Scales.Magnetic >= 0 && sw.Scales.Magnetic <= 5 {
+		return sw.Scales.Magnetic
+	}
+	if sw.KpLatest != nil && sw.KpLatest.Kp >= 0 && sw.KpLatest.Kp <= 9 {
+		return StormFromKp(sw.KpLatest.Kp)
+	}
+	if sw.IPG != nil {
+		return StormFromKp(float64(sw.IPG.Magnetic.Kp))
+	}
+	return 0
 }

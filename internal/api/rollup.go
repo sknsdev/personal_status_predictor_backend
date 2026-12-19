@@ -210,6 +210,7 @@ func aggregateDay(userID int64, localDay string, obs []store.Observation) store.
 		lastPrecip                                  time.Time
 		dailyHumidity, dailyRain, dailyAQI, dailyPM float64
 		daylightKnown                               bool
+		stormMax                                    int
 		exposure                                    *model.Exposure
 		climate                                     *model.ClimateNormals
 	)
@@ -296,6 +297,7 @@ func aggregateDay(userID int64, localDay string, obs []store.Observation) store.
 			}
 		}
 		if sw := c.SpaceWeather; sw != nil {
+			stormMax = max(stormMax, wellbeing.ObservedStorm(sw))
 			// эффективный Kp снапшота — как в wellbeing.DayQualityIndex:
 			// балл ИПГ, если SWPC не выше
 			kp := 0.0
@@ -351,7 +353,7 @@ func aggregateDay(userID int64, localDay string, obs []store.Observation) store.
 	// читаемого снапшота или без погодного блока индекс не положен:
 	// нулевые «неизвестные» породили бы выдуманные штрафы.
 	if nUsed > 0 && nTemp > 0 {
-		if di := dayIndexFromRollup(&r, climate, daylightKnown, exposure); di != nil {
+		if di := dayIndexFromRollup(&r, climate, daylightKnown, exposure, stormMax); di != nil {
 			v := int(math.Round(di.Score))
 			r.DayIndex = &v
 		}
@@ -364,7 +366,7 @@ func aggregateDay(userID int64, localDay string, obs []store.Observation) store.
 // = «блока не было»: блок опускается, чтобы не штрафовать за выдуманные
 // нулевые градусы/давление. PressureTrend — половина внутрисуточного
 // размаха давления (та же метрика изменчивости, что в ForecastDayIndex).
-func dayIndexFromRollup(r *store.DayRollup, climate *model.ClimateNormals, daylightKnown bool, exposure *model.Exposure) *model.DayIndex {
+func dayIndexFromRollup(r *store.DayRollup, climate *model.ClimateNormals, daylightKnown bool, exposure *model.Exposure, stormMax int) *model.DayIndex {
 	var w *model.Weather
 	if daylightKnown || r.PressureMin > 0 || r.TempMean != 0 || r.TempMin != 0 || r.TempMax != 0 ||
 		r.PressureMean != 0 || r.HumidityMean != 0 || r.UVMax != 0 ||
@@ -396,10 +398,7 @@ func dayIndexFromRollup(r *store.DayRollup, climate *model.ClimateNormals, dayli
 			aq.Pollen = map[string]float64{"day_max": r.PollenMax}
 		}
 	}
-	var sw *model.SpaceWeather
-	if r.KpMax > 0 {
-		sw = &model.SpaceWeather{KpLatest: &model.KpIndex{Kp: r.KpMax}}
-	}
+	sw := &model.SpaceWeather{Scales: &model.NOAAScales{Magnetic: stormMax}}
 	return wellbeing.DayQualityIndex(&model.Conditions{
 		Weather:      w,
 		AirQuality:   aq,

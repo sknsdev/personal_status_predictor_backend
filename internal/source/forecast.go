@@ -21,6 +21,7 @@ func (c *Client) forecastModel(ctx context.Context, lat, lon float64, name strin
 		u += "&models=" + name
 	}
 	var r struct {
+		Timezone         string        `json:"timezone"`
 		UTCOffsetSeconds int           `json:"utc_offset_seconds"`
 		Hourly           hourlyWeather `json:"hourly"`
 		Daily            struct {
@@ -61,6 +62,7 @@ func (c *Client) forecastModel(ctx context.Context, lat, lon float64, name strin
 			return ""
 		}
 		return &model.ForecastWeather{
+			Timezone:        r.Timezone,
 			WeatherModel:    name,
 			Date:            d,
 			TempMax:         at(r.Daily.TempMax),

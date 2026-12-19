@@ -23,12 +23,13 @@ import (
 type Aggregator struct {
 	client  *Client
 	sources []runtimeSource
+	scales  *globalSource[*model.NOAAScales]
 
 	weather *pointSource[*model.Weather] // тот же экземпляр, что в sources — для TimezoneAt
 	kpCache *cache.TTL[*model.KpIndex]   // общий кэш: космическая погода + прогноз на завтра
 	climate *climateSource               // сезонные нормы (кэш по ячейке + месяц)
 
-	kpForecastCache *cache.TTL[float64] // прогнозный Kp SWPC по дате
+	kpForecastCache *cache.TTL[kpForecast] // прогнозный Kp SWPC по дате
 	forecastCache   *cache.TTL[*model.ForecastDay]
 	horoscopeCache  *cache.TTL[*model.Horoscope]
 
@@ -48,7 +49,7 @@ func NewAggregator(cfg config.Config) *Aggregator {
 	a := &Aggregator{
 		client:          NewClient(cfg.HTTPTimeout),
 		kpCache:         cache.Named[*model.KpIndex]("kp", cfg.GlobalTTL),
-		kpForecastCache: cache.Named[float64]("kp_forecast", cfg.GlobalTTL),
+		kpForecastCache: cache.Named[kpForecast]("kp_forecast", cfg.GlobalTTL),
 		forecastCache:   cache.Named[*model.ForecastDay]("forecast", cfg.ForecastTTL),
 		horoscopeCache:  cache.Named[*model.Horoscope]("horoscope", cfg.GlobalTTL),
 		climate:         &climateSource{cache: cache.Named[*model.ClimateNormals]("climate", cfg.ClimateTTL), years: cfg.ClimateYears},
@@ -59,6 +60,7 @@ func NewAggregator(cfg config.Config) *Aggregator {
 		fireLimit:       cfg.FireLimit,
 		openaqRadiusM:   cfg.OpenAQRadiusM,
 	}
+	a.scales = scalesSource(cfg.GlobalTTL)
 	a.client.firmsKey = cfg.FIRMSKey
 	a.client.openaqKey = cfg.OpenAQKey
 
@@ -76,6 +78,8 @@ func NewAggregator(cfg config.Config) *Aggregator {
 
 	a.sources = []runtimeSource{
 		a.weather,
+		a.scales,
+		fluxSource(cfg.GlobalTTL, true), fluxSource(cfg.GlobalTTL, false), flareSource(cfg.GlobalTTL),
 		newPointSource("air_quality", cfg.AQTTL,
 			func(ctx context.Context, c *Client, lat, lon float64) (*model.AirQuality, error) {
 				return c.FetchAirQuality(ctx, lat, lon)
@@ -205,17 +209,20 @@ func (a *Aggregator) climateFor(ctx context.Context, lat, lon float64, month tim
 	return v
 }
 
-// kpForDay — прогнозный Kp SWPC на местный день (среднее predicted-окна).
-func (a *Aggregator) kpForDay(ctx context.Context, date string) (float64, error) {
-	return a.kpForecastCache.GetOrFetch(ctx, "kpfc:"+date, func(ctx context.Context) (float64, error) {
-		day, err := time.Parse("2006-01-02", date)
+// Интервал местных суток с учётом переходов на летнее время.
+func (a *Aggregator) kpForDay(ctx context.Context, date, zone string) (kpForecast, error) {
+	return a.kpForecastCache.GetOrFetch(ctx, "kpfc:"+date+"|"+zone, func(ctx context.Context) (kpForecast, error) {
+		loc, err := time.LoadLocation(zone)
 		if err != nil {
-			return 0, err
+			return kpForecast{}, err
 		}
-		from := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
-		kp, ferr := a.client.FetchKpForecast(ctx, from, from.Add(24*time.Hour))
-		metrics.ObserveSource("kp_forecast", ferr)
-		return kp, ferr
+		from, err := time.ParseInLocation(time.DateOnly, date, loc)
+		if err != nil {
+			return kpForecast{}, err
+		}
+		kp, err := a.client.fetchKpWindow(ctx, from, from.AddDate(0, 0, 1))
+		metrics.ObserveSource("kp_forecast", err)
+		return kp, err
 	})
 }
 
@@ -233,6 +240,12 @@ func (a *Aggregator) Forecast(ctx context.Context, lat, lon float64) (*model.For
 			errW         error
 			errA         error
 		)
+		var scales *model.NOAAScales
+		if a.scales != nil {
+			wg.Go(func() {
+				scales, _ = a.scales.load(ctx, a, lat, lon)
+			})
+		}
 		wg.Add(2)
 		go func() { defer wg.Done(); wf, alternatives, errW = a.client.weatherForecasts(ctx, lat, lon) }()
 		go func() { defer wg.Done(); aqf, errA = a.client.FetchAQForecast(ctx, lat, lon) }()
@@ -244,11 +257,15 @@ func (a *Aggregator) Forecast(ctx context.Context, lat, lon float64) (*model.For
 			aqf = nil
 		}
 		f := &model.ForecastDay{ForecastWeather: wf, AQForecast: aqf}
+		if scales != nil {
+			f.SpaceForecast = scales.Outlook
+		}
 
 		// Kp завтра: прогноз SWPC, при отказе — текущее значение
 		if wf != nil {
-			if kp, kerr := a.kpForDay(ctx, wf.Date); kerr == nil {
-				f.KpAssumed = math.Round(kp*100) / 100
+			if kp, kerr := a.kpForDay(ctx, wf.Date, wf.Timezone); kerr == nil {
+				f.KpAssumed = math.Round(kp.mean*100) / 100
+				f.StormLevel = &kp.storm
 				f.KpSource = "forecast"
 			}
 		}

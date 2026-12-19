@@ -112,8 +112,12 @@ type KpIndex struct {
 
 // SpaceWeather — геомагнитная обстановка (ИПГ + SWPC).
 type SpaceWeather struct {
-	IPG      *IPGStatus `json:"ipg,omitempty"`
-	KpLatest *KpIndex   `json:"kp_latest,omitempty"`
+	Xray     *SolarFlux   `json:"xray_01_08_nm_w_m2,omitempty"`
+	Protons  *SolarFlux   `json:"protons_ge10_mev_pfu,omitempty"`
+	Flares   *SolarFlares `json:"flares,omitempty"`
+	Scales   *NOAAScales  `json:"noaa_scales,omitempty"`
+	IPG      *IPGStatus   `json:"ipg,omitempty"`
+	KpLatest *KpIndex     `json:"kp_latest,omitempty"`
 }
 
 // QuakeEvent — землетрясение около пользователя.
@@ -287,6 +291,7 @@ type Rating struct {
 
 // ForecastWeather — прогноз погоды на завтра (daily-строка Open-Meteo).
 type ForecastWeather struct {
+	Timezone        string    `json:"-"`
 	WeatherModel    string    `json:"weather_model,omitempty"`
 	Exposure        *Exposure `json:"exposure,omitempty"`
 	Date            string    `json:"date"`
@@ -314,14 +319,16 @@ type AQForecast struct {
 
 // ForecastDay — сводка «завтра»: погода + воздух + предполагаемый Kp + индекс дня.
 type ForecastDay struct {
-	ModelScores map[string]float64 `json:"model_scores,omitempty"`
-	ModelSpread *float64           `json:"model_spread,omitempty"`
+	SpaceForecast []SpaceOutlook     `json:"space_forecast_utc,omitempty"`
+	ModelScores   map[string]float64 `json:"model_scores,omitempty"`
+	ModelSpread   *float64           `json:"model_spread,omitempty"`
 	*ForecastWeather
 	*AQForecast
-	KpAssumed float64   `json:"kp_assumed"`
-	KpSource  string    `json:"kp_source,omitempty"` // "persisted" | "forecast" — откуда оценка Kp
-	DayIndex  *DayIndex `json:"day_index"`
-	Astro     *Astro    `json:"astro,omitempty"` // астро-снапшот полудня завтрашнего дня
+	StormLevel *int      `json:"geomagnetic_storm_g,omitempty"`
+	KpAssumed  float64   `json:"kp_assumed"`
+	KpSource   string    `json:"kp_source,omitempty"` // "persisted" | "forecast" — откуда оценка Kp
+	DayIndex   *DayIndex `json:"day_index"`
+	Astro      *Astro    `json:"astro,omitempty"` // астро-снапшот полудня завтрашнего дня
 }
 
 // Exposure — сводка почасовых данных местного дня. nil означает пропуск.

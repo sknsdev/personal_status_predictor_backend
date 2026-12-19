@@ -1409,10 +1409,52 @@ components:
         time: { type: string }
         kp: { type: number }
 
+    SolarFlux:
+      type: object
+      properties:
+        time: { type: string, format: date-time }
+        flux: { type: number }
+        peak_time_24h: { type: string, format: date-time }
+        peak_24h: { type: number }
+        samples_24h: { type: integer }
+    SolarFlare:
+      type: object
+      properties:
+        begin_time: { type: string, format: date-time }
+        max_time: { type: string, format: date-time }
+        max_class: { type: string }
+        max_xrlong: { type: number }
+    SpaceOutlook:
+      type: object
+      properties:
+        date_utc: { type: string, format: date }
+        r1_r2_pct: { type: integer, minimum: 0, maximum: 100 }
+        r3_r5_pct: { type: integer, minimum: 0, maximum: 100 }
+        s1_plus_pct: { type: integer, minimum: 0, maximum: 100 }
+        geomagnetic_storm_g: { type: integer, minimum: 0, maximum: 5 }
     SpaceWeather:
       type: object
       properties:
         ipg: { $ref: "#/components/schemas/IPGStatus" }
+        xray_01_08_nm_w_m2: { $ref: "#/components/schemas/SolarFlux" }
+        protons_ge10_mev_pfu: { $ref: "#/components/schemas/SolarFlux" }
+        flares:
+          type: object
+          properties:
+            as_of: { type: string, format: date-time }
+            count_24h: { type: integer }
+            strongest_24h: { $ref: "#/components/schemas/SolarFlare" }
+            latest_7d: { $ref: "#/components/schemas/SolarFlare" }
+        noaa_scales:
+          type: object
+          properties:
+            time: { type: string, format: date-time }
+            radio_blackout_r: { type: integer, minimum: 0, maximum: 5 }
+            radiation_storm_s: { type: integer, minimum: 0, maximum: 5 }
+            geomagnetic_storm_g: { type: integer, minimum: 0, maximum: 5 }
+            forecast_utc:
+              type: array
+              items: { $ref: "#/components/schemas/SpaceOutlook" }
         kp_latest: { $ref: "#/components/schemas/KpIndex" }
 
     QuakeEvent:
@@ -1653,8 +1695,12 @@ components:
         - $ref: "#/components/schemas/AQForecast"
         - type: object
           properties:
+            geomagnetic_storm_g: {type: integer, minimum: 0, maximum: 5}
             kp_assumed: { type: number }
             kp_source: { type: string, enum: [persisted, forecast] }
+            space_forecast_utc:
+              type: array
+              items: { $ref: "#/components/schemas/SpaceOutlook" }
             model_scores: { type: object, additionalProperties: { type: number } }
             model_spread: { type: number, minimum: 0 }
             day_index: { $ref: "#/components/schemas/DayIndex" }

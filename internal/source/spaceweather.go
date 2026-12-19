@@ -7,6 +7,7 @@ import (
 
 	"psp/internal/cache"
 	"psp/internal/model"
+	"psp/internal/wellbeing"
 )
 
 const ipgURL = "http://ipg.geospace.ru/services/current-space-weather.json"
@@ -46,9 +47,9 @@ func (c *Client) FetchIPG(ctx context.Context) (*model.IPGStatus, error) {
 // FetchKp — планетарный Kp-индекс (NOAA SWPC), минутная серия, берём последний элемент.
 func (c *Client) FetchKp(ctx context.Context) (*model.KpIndex, error) {
 	var r []struct {
-		TimeTag     string  `json:"time_tag"`
-		KpIndex     int     `json:"kp_index"`
-		EstimatedKp float64 `json:"estimated_kp"`
+		TimeTag     string   `json:"time_tag"`
+		KpIndex     int      `json:"kp_index"`
+		EstimatedKp *float64 `json:"estimated_kp"`
 	}
 	if err := getJSON(ctx, c.http, swpcKpURL, &r); err != nil {
 		return nil, err
@@ -57,48 +58,81 @@ func (c *Client) FetchKp(ctx context.Context) (*model.KpIndex, error) {
 		return nil, fmt.Errorf("swpc: empty kp series")
 	}
 	last := r[len(r)-1]
-	return &model.KpIndex{Time: last.TimeTag, Kp: last.EstimatedKp}, nil
+	t, err := swpcTime(last.TimeTag)
+	if err != nil || time.Since(t) > time.Hour || time.Until(t) > 5*time.Minute || last.EstimatedKp == nil || *last.EstimatedKp < 0 || *last.EstimatedKp > 9 {
+		return nil, fmt.Errorf("swpc: invalid or stale kp")
+	}
+	return &model.KpIndex{Time: last.TimeTag, Kp: *last.EstimatedKp}, nil
 }
 
-// FetchKpForecast — прогнозный планетарный Kp (NOAA SWPC, 3-дневная серия).
-// Возвращает средний predicted Kp за окно [from, to] (UTC); вне окна —
-// ближайший прогнозный балл. Источник для «завтрашнего» Kp вместо
-// персистентности текущего значения.
-func (c *Client) FetchKpForecast(ctx context.Context, from, to time.Time) (float64, error) {
-	var r []struct {
-		TimeTag   string  `json:"time_tag"`
-		Kp        float64 `json:"kp"`
-		Observed  string  `json:"observed"`
-		NoaaScale *string `json:"noaa_scale"`
+type kpForecast struct {
+	mean  float64
+	storm int
+}
+type kpRow struct {
+	TimeTag  string   `json:"time_tag"`
+	Kp       *float64 `json:"kp"`
+	Observed string   `json:"observed"`
+	Scale    string   `json:"noaa_scale"`
+}
+
+func swpcTime(raw string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t, nil
 	}
-	if err := getJSON(ctx, c.http, swpcKpForecastURL, &r); err != nil {
-		return 0, err
-	}
-	var sum float64
-	var n int
-	for _, e := range r {
-		if e.Observed != "predicted" {
-			continue // наблюдённые значения нас не интересуют
+	return time.Parse("2006-01-02T15:04:05", raw)
+}
+
+// NOAA publishes three-hour UTC intervals. Keep the mean for regression
+// and the highest predicted storm level for the day index.
+func kpWindow(rows []kpRow, from, to time.Time) (kpForecast, error) {
+	var out kpForecast
+	var hours float64
+	for _, row := range rows {
+		if row.Observed != "predicted" || row.Kp == nil || *row.Kp < 0 || *row.Kp > 9 {
+			continue
 		}
-		t, err := time.Parse(time.RFC3339, e.TimeTag)
+		t, err := swpcTime(row.TimeTag)
 		if err != nil {
 			continue
 		}
-		if !t.Before(from) && !t.After(to) {
-			sum += e.Kp
-			n++
+		end := t.Add(3 * time.Hour)
+		if end.After(to) {
+			end = to
 		}
-	}
-	if n > 0 {
-		return sum / float64(n), nil
-	}
-	// окно не покрыто (серIES кончился или ещё не начался) — последний прогноз
-	for i := len(r) - 1; i >= 0; i-- {
-		if r[i].Observed == "predicted" {
-			return r[i].Kp, nil
+		if t.Before(from) {
+			t = from
 		}
+		h := end.Sub(t).Hours()
+		if h <= 0 {
+			continue
+		}
+		out.mean += h * *row.Kp
+		hours += h
+		level := wellbeing.StormFromKp(*row.Kp)
+		if len(row.Scale) == 2 && row.Scale[0] == 'G' && row.Scale[1] >= '0' && row.Scale[1] <= '5' {
+			level = int(row.Scale[1] - '0')
+		}
+		out.storm = max(out.storm, level)
 	}
-	return 0, fmt.Errorf("swpc: no predicted kp")
+	if hours == 0 {
+		return kpForecast{}, fmt.Errorf("swpc: no predicted kp in window")
+	}
+	out.mean /= hours
+	return out, nil
+}
+
+func (c *Client) fetchKpWindow(ctx context.Context, from, to time.Time) (kpForecast, error) {
+	var rows []kpRow
+	if err := getJSON(ctx, c.http, swpcKpForecastURL, &rows); err != nil {
+		return kpForecast{}, err
+	}
+	return kpWindow(rows, from, to)
+}
+
+func (c *Client) FetchKpForecast(ctx context.Context, from, to time.Time) (float64, error) {
+	v, err := c.fetchKpWindow(ctx, from, to)
+	return v.mean, err
 }
 
 // spaceWeatherSource — составной источник «космическая погода»:
@@ -119,7 +153,8 @@ func (s *spaceWeatherSource) run(ctx context.Context, a *Aggregator, _, _ float6
 		return nil, errKp
 	}
 	return func(m *model.Conditions) {
-		m.SpaceWeather = &model.SpaceWeather{IPG: ipg, KpLatest: kp}
+		sw := spaceBlock(m)
+		sw.IPG, sw.KpLatest = ipg, kp
 	}, nil
 }
 

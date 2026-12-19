@@ -203,7 +203,7 @@ func TestRollupDailyInputs(t *testing.T) {
 	r := aggregateDay(1, "2026-12-01", []store.Observation{obsAt(now, c), obsAt(now.Add(time.Hour), c)})
 	// 100 - 2 - 7.5 - 4 - 6 - 15 = 65.5
 	if r.DayIndex == nil || *r.DayIndex != 66 || r.PrecipSum != 5 {
-		t.Fatalf("got %v, want 66, rollup %+v", dayIndexFromRollup(&r, nil, false, nil), r)
+		t.Fatalf("got %v, want 66, rollup %+v", dayIndexFromRollup(&r, nil, false, nil, 0), r)
 	}
 }
 
@@ -213,5 +213,17 @@ func TestRollupExposure(t *testing.T) {
 	r := aggregateDay(1, "2026-12-01", []store.Observation{obsAt(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC), c)})
 	if r.DayIndex == nil || *r.DayIndex != 56 {
 		t.Fatalf("expected 56 after history rounding: %+v", r)
+	}
+}
+
+func TestStormDailyMaximum(t *testing.T) {
+	day := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	var obs []store.Observation
+	for i, g := range []int{0, 3, 3, 1} {
+		obs = append(obs, obsAt(day.Add(time.Duration(i)*time.Hour), &model.Conditions{Weather: &model.Weather{Temperature: 20}, SpaceWeather: &model.SpaceWeather{Scales: &model.NOAAScales{Magnetic: g}}}))
+	}
+	r := aggregateDay(7, "2026-12-08", obs)
+	if r.DayIndex == nil || *r.DayIndex != 97 {
+		t.Fatal(r.DayIndex)
 	}
 }

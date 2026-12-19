@@ -94,7 +94,7 @@ func compareModels(f *model.ForecastDay, alternatives []*model.ForecastWeather, 
 		w.UVMax = base.UVMax
 		e.FogHours = base.Exposure.FogHours
 		w.Exposure = &e
-		di := wellbeing.ForecastDayIndex(&model.ForecastDay{ForecastWeather: &w, AQForecast: f.AQForecast}, climate)
+		di := wellbeing.ForecastDayIndex(&model.ForecastDay{ForecastWeather: &w, AQForecast: f.AQForecast, StormLevel: f.StormLevel, KpAssumed: f.KpAssumed, KpSource: f.KpSource}, climate)
 		if di.Coverage != f.DayIndex.Coverage {
 			continue
 		}

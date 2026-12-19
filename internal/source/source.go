@@ -85,12 +85,16 @@ func newGlobalSource[V any](
 
 func (g *globalSource[V]) name() string { return g.n }
 
-func (g *globalSource[V]) run(ctx context.Context, a *Aggregator, lat, lon float64) (func(*model.Conditions), error) {
-	v, err := g.cache.GetOrFetch(ctx, g.n, func(ctx context.Context) (V, error) {
+func (g *globalSource[V]) load(ctx context.Context, a *Aggregator, lat, lon float64) (V, error) {
+	return g.cache.GetOrFetch(ctx, g.n, func(ctx context.Context) (V, error) {
 		val, ferr := g.fetch(ctx, a.client, lat, lon)
 		metrics.ObserveSource(g.n, ferr)
 		return val, ferr
 	})
+}
+
+func (g *globalSource[V]) run(ctx context.Context, a *Aggregator, lat, lon float64) (func(*model.Conditions), error) {
+	v, err := g.load(ctx, a, lat, lon)
 	if err != nil {
 		return nil, err
 	}

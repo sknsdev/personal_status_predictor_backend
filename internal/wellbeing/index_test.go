@@ -214,3 +214,22 @@ func TestDaylightAndPressureBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestGeomagneticAdjustment(t *testing.T) {
+	for g := 0; g <= 5; g++ {
+		sw := &model.SpaceWeather{Scales: &model.NOAAScales{Magnetic: g, Radiation: 5, Radio: 5}, KpLatest: &model.KpIndex{Kp: 9}, Flares: &model.SolarFlares{Count: 5}}
+		live := DayQualityIndex(&model.Conditions{Weather: &model.Weather{Temperature: 20}, SpaceWeather: sw})
+		f := &model.ForecastDay{ForecastWeather: &model.ForecastWeather{TempMin: 20, TempMax: 20}, StormLevel: &g, KpAssumed: 2, KpSource: "forecast"}
+		forecast := ForecastDayIndex(f, nil)
+		if live.Score != 100-float64(g) || live.Score != forecast.Score || live.Coverage != 40 || factor(live, "geomagnetic_kp") != float64(g) {
+			t.Fatal(g, live, forecast)
+		}
+	}
+	if ObservedStorm(&model.SpaceWeather{KpLatest: &model.KpIndex{Kp: 7}}) != 3 || ObservedStorm(&model.SpaceWeather{IPG: &model.IPGStatus{Magnetic: model.IPGField{Kp: 5}}}) != 1 {
+		t.Fatal("Kp fallback")
+	}
+	f := &model.ForecastDay{ForecastWeather: &model.ForecastWeather{TempMin: 20, TempMax: 20}, KpSource: "persisted", KpAssumed: 9}
+	if ForecastDayIndex(f, nil).Score != 100 {
+		t.Fatal("current storm must not be copied to tomorrow")
+	}
+}
