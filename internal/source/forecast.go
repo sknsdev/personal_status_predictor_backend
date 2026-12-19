@@ -8,8 +8,7 @@ import (
 	"psp/internal/model"
 )
 
-// FetchWeatherForecast — завтрашняя строка daily-прогноза Open-Meteo.
-func (c *Client) FetchWeatherForecast(ctx context.Context, lat, lon float64) (*model.ForecastWeather, error) {
+func (c *Client) forecastModel(ctx context.Context, lat, lon float64, name string) (*model.ForecastWeather, error) {
 	u := fmt.Sprintf(
 		"%s?latitude=%s&longitude=%s"+
 			hourlyExposure+"&daily=temperature_2m_max,temperature_2m_min,pressure_msl_max,pressure_msl_min,"+
@@ -18,6 +17,9 @@ func (c *Client) FetchWeatherForecast(ctx context.Context, lat, lon float64) (*m
 			"&past_days=1&forecast_days=2&timezone=auto",
 		omForecastURL, fnum(lat), fnum(lon))
 
+	if name != bestMatch {
+		u += "&models=" + name
+	}
 	var r struct {
 		UTCOffsetSeconds int           `json:"utc_offset_seconds"`
 		Hourly           hourlyWeather `json:"hourly"`
@@ -26,14 +28,14 @@ func (c *Client) FetchWeatherForecast(ctx context.Context, lat, lon float64) (*m
 			Sunrise          []string   `json:"sunrise"`
 			Sunset           []string   `json:"sunset"`
 			DaylightDuration []*float64 `json:"daylight_duration"`
-			TempMax          []float64  `json:"temperature_2m_max"`
-			TempMin          []float64  `json:"temperature_2m_min"`
-			PressureMax      []float64  `json:"pressure_msl_max"`
-			PressureMin      []float64  `json:"pressure_msl_min"`
-			PrecipSum        []float64  `json:"precipitation_sum"`
-			WindMax          []float64  `json:"wind_speed_10m_max"`
-			UVMax            []float64  `json:"uv_index_max"`
-			HumidityMean     []float64  `json:"relative_humidity_2m_mean"`
+			TempMax          []*float64 `json:"temperature_2m_max"`
+			TempMin          []*float64 `json:"temperature_2m_min"`
+			PressureMax      []*float64 `json:"pressure_msl_max"`
+			PressureMin      []*float64 `json:"pressure_msl_min"`
+			PrecipSum        []*float64 `json:"precipitation_sum"`
+			WindMax          []*float64 `json:"wind_speed_10m_max"`
+			UVMax            []*float64 `json:"uv_index_max"`
+			HumidityMean     []*float64 `json:"relative_humidity_2m_mean"`
 		} `json:"daily"`
 	}
 	if err := getJSON(ctx, c.http, u, &r); err != nil {
@@ -48,12 +50,10 @@ func (c *Client) FetchWeatherForecast(ctx context.Context, lat, lon float64) (*m
 		if d != tomorrow {
 			continue
 		}
-		at := func(s []float64) float64 {
-			if i < len(s) {
-				return s[i]
-			}
-			return 0
+		if !present(r.Daily.TempMin, i) || !present(r.Daily.TempMax, i) || *r.Daily.TempMin[i] > *r.Daily.TempMax[i] {
+			return nil, fmt.Errorf("%s: missing or invalid daily temperature", name)
 		}
+		at := func(s []*float64) float64 { return sample(s, i) }
 		str := func(s []string) string {
 			if i < len(s) {
 				return s[i]
@@ -61,6 +61,7 @@ func (c *Client) FetchWeatherForecast(ctx context.Context, lat, lon float64) (*m
 			return ""
 		}
 		return &model.ForecastWeather{
+			WeatherModel:    name,
 			Date:            d,
 			TempMax:         at(r.Daily.TempMax),
 			TempMin:         at(r.Daily.TempMin),

@@ -195,7 +195,7 @@ func (s *Server) forecastCore(ctx context.Context, u *model.User) (map[string]an
 	pred, info := wellbeing.Predict(samples, wellbeing.FeaturesFromForecast(f), tomorrowIndex)
 
 	info.Replay = wellbeing.Replay(samples)
-	if f.DayIndex.Coverage < 80 {
+	if f.DayIndex.Coverage < 80 || (f.ModelSpread != nil && *f.ModelSpread >= 10) {
 		pred.Confidence = "very_low"
 	}
 	resp := map[string]any{

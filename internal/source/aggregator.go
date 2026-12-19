@@ -226,24 +226,24 @@ func (a *Aggregator) Forecast(ctx context.Context, lat, lon float64) (*model.For
 	key := a.gridKey(lat, lon)
 	return a.forecastCache.GetOrFetch(ctx, key, func(ctx context.Context) (*model.ForecastDay, error) {
 		var (
-			wg   sync.WaitGroup
-			wf   *model.ForecastWeather
-			aqf  *model.AQForecast
-			errW error
-			errA error
+			wg           sync.WaitGroup
+			wf           *model.ForecastWeather
+			alternatives []*model.ForecastWeather
+			aqf          *model.AQForecast
+			errW         error
+			errA         error
 		)
 		wg.Add(2)
-		go func() { defer wg.Done(); wf, errW = a.client.FetchWeatherForecast(ctx, lat, lon) }()
+		go func() { defer wg.Done(); wf, alternatives, errW = a.client.weatherForecasts(ctx, lat, lon) }()
 		go func() { defer wg.Done(); aqf, errA = a.client.FetchAQForecast(ctx, lat, lon) }()
 		wg.Wait()
 		if errW != nil {
 			return nil, errW
 		}
-		f := &model.ForecastDay{ForecastWeather: wf, AQForecast: aqf}
-		if errA != nil {
-			// воздух недоступен — прогноз без него, вклад фактора 0
-			_ = errA
+		if errA != nil || (aqf != nil && aqf.Date != wf.Date) {
+			aqf = nil
 		}
+		f := &model.ForecastDay{ForecastWeather: wf, AQForecast: aqf}
 
 		// Kp завтра: прогноз SWPC, при отказе — текущее значение
 		if wf != nil {
@@ -271,6 +271,7 @@ func (a *Aggregator) Forecast(ctx context.Context, lat, lon float64) (*model.For
 			}
 		}
 		f.DayIndex = wellbeing.ForecastDayIndex(f, climate)
+		compareModels(f, alternatives, climate)
 		// астроблок завтра — полдень прогнозного дня (масштаб солнечной
 		// геометрии на день, знаки/ретро не меняются в течение суток)
 		if wf != nil {

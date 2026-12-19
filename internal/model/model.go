@@ -35,6 +35,7 @@ type User struct {
 
 // Weather — текущая погода (Open-Meteo).
 type Weather struct {
+	WeatherModel    string    `json:"weather_model,omitempty"`
 	Exposure        *Exposure `json:"exposure,omitempty"`
 	Timezone        string    `json:"timezone"`
 	Time            string    `json:"time"`
@@ -286,6 +287,7 @@ type Rating struct {
 
 // ForecastWeather — прогноз погоды на завтра (daily-строка Open-Meteo).
 type ForecastWeather struct {
+	WeatherModel    string    `json:"weather_model,omitempty"`
 	Exposure        *Exposure `json:"exposure,omitempty"`
 	Date            string    `json:"date"`
 	TempMax         float64   `json:"temp_max_c"`
@@ -312,6 +314,8 @@ type AQForecast struct {
 
 // ForecastDay — сводка «завтра»: погода + воздух + предполагаемый Kp + индекс дня.
 type ForecastDay struct {
+	ModelScores map[string]float64 `json:"model_scores,omitempty"`
+	ModelSpread *float64           `json:"model_spread,omitempty"`
 	*ForecastWeather
 	*AQForecast
 	KpAssumed float64   `json:"kp_assumed"`

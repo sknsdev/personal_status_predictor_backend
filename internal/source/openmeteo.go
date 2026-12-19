@@ -10,9 +10,7 @@ import (
 
 const omForecastURL = "https://api.open-meteo.com/v1/forecast"
 
-// FetchWeather — текущая погода + тренд давления + световой день.
-// past_days=2 нужен, чтобы вычислить перепад давления за 3 часа (метеопатический фактор).
-func (c *Client) FetchWeather(ctx context.Context, lat, lon float64) (*model.Weather, error) {
+func (c *Client) openmeteoModel(ctx context.Context, lat, lon float64, name string) (*model.Weather, error) {
 	u := fmt.Sprintf(
 		"%s?latitude=%s&longitude=%s"+
 			"&current=temperature_2m,relative_humidity_2m,apparent_temperature,surface_pressure,pressure_msl,"+
@@ -23,23 +21,26 @@ func (c *Client) FetchWeather(ctx context.Context, lat, lon float64) (*model.Wea
 			"&past_days=2&forecast_days=2&timezone=auto",
 		omForecastURL, fnum(lat), fnum(lon))
 
+	if name != bestMatch {
+		u += "&models=" + name
+	}
 	var r struct {
 		Timezone         string `json:"timezone"`
 		UTCOffsetSeconds int    `json:"utc_offset_seconds"`
 		Current          struct {
-			Time             string  `json:"time"`
-			Temperature2M    float64 `json:"temperature_2m"`
-			RelativeHumidity float64 `json:"relative_humidity_2m"`
-			ApparentTemp     float64 `json:"apparent_temperature"`
-			SurfacePressure  float64 `json:"surface_pressure"`
-			PressureMSL      float64 `json:"pressure_msl"`
-			WindSpeed10M     float64 `json:"wind_speed_10m"`
-			WindGusts10M     float64 `json:"wind_gusts_10m"`
-			WindDirection10M float64 `json:"wind_direction_10m"`
-			CloudCover       float64 `json:"cloud_cover"`
-			Precipitation    float64 `json:"precipitation"`
-			WeatherCode      int     `json:"weather_code"`
-			UVIndex          float64 `json:"uv_index"`
+			Time             string   `json:"time"`
+			Temperature2M    *float64 `json:"temperature_2m"`
+			RelativeHumidity float64  `json:"relative_humidity_2m"`
+			ApparentTemp     float64  `json:"apparent_temperature"`
+			SurfacePressure  float64  `json:"surface_pressure"`
+			PressureMSL      float64  `json:"pressure_msl"`
+			WindSpeed10M     float64  `json:"wind_speed_10m"`
+			WindGusts10M     float64  `json:"wind_gusts_10m"`
+			WindDirection10M float64  `json:"wind_direction_10m"`
+			CloudCover       float64  `json:"cloud_cover"`
+			Precipitation    float64  `json:"precipitation"`
+			WeatherCode      int      `json:"weather_code"`
+			UVIndex          float64  `json:"uv_index"`
 		} `json:"current"`
 		Hourly struct {
 			hourlyWeather
@@ -50,8 +51,8 @@ func (c *Client) FetchWeather(ctx context.Context, lat, lon float64) (*model.Wea
 			Sunrise          []string   `json:"sunrise"`
 			Sunset           []string   `json:"sunset"`
 			DaylightDuration []*float64 `json:"daylight_duration"`
-			TempMax          []float64  `json:"temperature_2m_max"`
-			TempMin          []float64  `json:"temperature_2m_min"`
+			TempMax          []*float64 `json:"temperature_2m_max"`
+			TempMin          []*float64 `json:"temperature_2m_min"`
 			PressureMax      []float64  `json:"pressure_msl_max"`
 			PressureMin      []float64  `json:"pressure_msl_min"`
 			PrecipSum        []float64  `json:"precipitation_sum"`
@@ -69,10 +70,14 @@ func (c *Client) FetchWeather(ctx context.Context, lat, lon float64) (*model.Wea
 	const hmLayout = "2006-01-02T15:04"
 	const dayLayout = "2006-01-02"
 
+	if r.Current.Temperature2M == nil || r.Current.Time == "" {
+		return nil, fmt.Errorf("%s: missing current weather", name)
+	}
 	w := &model.Weather{
+		WeatherModel:    name,
 		Timezone:        r.Timezone,
 		Time:            r.Current.Time,
-		Temperature:     r.Current.Temperature2M,
+		Temperature:     *r.Current.Temperature2M,
 		ApparentTemp:    r.Current.ApparentTemp,
 		Humidity:        r.Current.RelativeHumidity,
 		SurfacePressure: r.Current.SurfacePressure,
@@ -106,9 +111,9 @@ func (c *Client) FetchWeather(ctx context.Context, lat, lon float64) (*model.Wea
 				w.DaylightKnown = true
 				w.DaylightSeconds = *r.Daily.DaylightDuration[i]
 			}
-			if i < len(r.Daily.TempMax) && i < len(r.Daily.TempMin) {
-				w.TempMax = r.Daily.TempMax[i]
-				w.TempMin = r.Daily.TempMin[i]
+			if present(r.Daily.TempMax, i) && present(r.Daily.TempMin, i) {
+				w.TempMax = *r.Daily.TempMax[i]
+				w.TempMin = *r.Daily.TempMin[i]
 			}
 			if i < len(r.Daily.PressureMax) && i < len(r.Daily.PressureMin) {
 				w.PressureMaxMSL = r.Daily.PressureMax[i]

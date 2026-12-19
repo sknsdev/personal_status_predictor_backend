@@ -1330,6 +1330,7 @@ components:
     Weather:
       type: object
       properties:
+        weather_model: { type: string, enum: [best_match, ecmwf_ifs, icon_global] }
         exposure: { $ref: "#/components/schemas/Exposure" }
         timezone: { type: string }
         time: { type: string }
@@ -1623,6 +1624,7 @@ components:
     ForecastWeather:
       type: object
       properties:
+        weather_model: { type: string, enum: [best_match, ecmwf_ifs, icon_global] }
         exposure: { $ref: "#/components/schemas/Exposure" }
         date: { type: string, description: YYYY-MM-DD }
         temp_max_c: { type: number }
@@ -1653,6 +1655,8 @@ components:
           properties:
             kp_assumed: { type: number }
             kp_source: { type: string, enum: [persisted, forecast] }
+            model_scores: { type: object, additionalProperties: { type: number } }
+            model_spread: { type: number, minimum: 0 }
             day_index: { $ref: "#/components/schemas/DayIndex" }
             astro: { $ref: "#/components/schemas/Astro" }
 
