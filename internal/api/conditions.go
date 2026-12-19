@@ -198,12 +198,14 @@ func (s *Server) forecastCore(ctx context.Context, u *model.User) (map[string]an
 	if f.DayIndex.Coverage < 80 || (f.ModelSpread != nil && *f.ModelSpread >= 10) {
 		pred.Confidence = "very_low"
 	}
+	personalPrediction := s.applySensitivity(ctx, u, f, samples, &pred)
 	resp := map[string]any{
-		"user_id":      u.ID,
-		"generated_at": time.Now().UTC(),
-		"prediction":   pred,
-		"model":        info,
-		"tomorrow":     f,
+		"personal_prediction": personalPrediction,
+		"user_id":             u.ID,
+		"generated_at":        time.Now().UTC(),
+		"prediction":          pred,
+		"model":               info,
+		"tomorrow":            f,
 	}
 
 	// персональный прогноз на завтра: личная ML-поправка

@@ -88,7 +88,7 @@ func (c *Client) forecastModel(ctx context.Context, lat, lon float64, name strin
 func (c *Client) FetchAQForecast(ctx context.Context, lat, lon float64) (*model.AQForecast, error) {
 	u := fmt.Sprintf(
 		"%s?latitude=%s&longitude=%s"+
-			"&hourly=european_aqi,pm2_5,alder_pollen,birch_pollen,grass_pollen,ragweed_pollen"+
+			airQuery+
 			"&forecast_days=2&timezone=auto",
 		omAQURL, fnum(lat), fnum(lon))
 
@@ -109,7 +109,7 @@ func (c *Client) FetchAQForecast(ctx context.Context, lat, lon float64) (*model.
 	if !ok {
 		return nil, fmt.Errorf("air quality forecast: no hourly rows for %s", tomorrow)
 	}
-	return &model.AQForecast{Date: tomorrow, EAQI: a.EAQI, PM25: a.PM25, PollenSum: a.Pollen}, nil
+	return &model.AQForecast{Date: tomorrow, EAQI: a.EAQI, PM25: a.PM25, PollenSum: a.Pollen, PollenPeaks: a.PollenPeaks, AirMeans: a.AirMeans}, nil
 }
 
 func atOr(s []float64, i int) float64 {

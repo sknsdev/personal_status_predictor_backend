@@ -71,6 +71,8 @@ type Weather struct {
 
 // AirQuality — качество воздуха и пыльца (Open-Meteo / CAMS).
 type AirQuality struct {
+	AirMeans    map[string]float64 `json:"air_means,omitempty"`
+	PollenPeaks map[string]float64 `json:"pollen_peaks,omitempty"`
 	Time        string             `json:"time"`
 	PM25        float64            `json:"pm2_5"`
 	PM10        float64            `json:"pm10"`
@@ -311,10 +313,12 @@ type ForecastWeather struct {
 
 // AQForecast — прогноз качества воздуха на завтра (среднее за день).
 type AQForecast struct {
-	Date      string  `json:"date"`
-	EAQI      float64 `json:"european_aqi"`
-	PM25      float64 `json:"pm2_5"`
-	PollenSum float64 `json:"pollen_sum"` // максимум суммы зёрен/м³ за час дня
+	AirMeans    map[string]float64 `json:"air_means,omitempty"`
+	PollenPeaks map[string]float64 `json:"pollen_peaks,omitempty"`
+	Date        string             `json:"date"`
+	EAQI        float64            `json:"european_aqi"`
+	PM25        float64            `json:"pm2_5"`
+	PollenSum   float64            `json:"pollen_sum"` // максимум суммы зёрен/м³ за час дня
 }
 
 // ForecastDay — сводка «завтра»: погода + воздух + предполагаемый Kp + индекс дня.

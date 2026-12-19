@@ -19,9 +19,10 @@ import (
 
 // Server — HTTP-слой: роутинг, локализация ответов, снапшотинг.
 type Server struct {
-	store *store.Store
-	agg   *source.Aggregator
-	cfg   config.Config
+	featureCache historyCache
+	store        *store.Store
+	agg          *source.Aggregator
+	cfg          config.Config
 	// auth — то же хранилище, что store, но через узкий интерфейс: auth-хендлеры
 	// тестируются без PostgreSQL. oauth — настроенные провайдеры (из cfg).
 	auth  authStore
@@ -66,6 +67,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/users/{id}/password", s.changePassword)
 	mux.HandleFunc("POST /api/v1/users/{id}/oauth/{provider}/unlink", s.unlinkOAuth)
 	mux.HandleFunc("GET /api/v1/users/{id}/history", s.history)
+	mux.HandleFunc("GET /api/v1/users/{id}/feature-history", s.featureHistory)
+	mux.HandleFunc("GET /api/v1/users/{id}/sensitivity-profile", s.sensitivityProfile)
 	mux.HandleFunc("POST /api/v1/users/{id}/ratings", s.postRating)
 	mux.HandleFunc("GET /api/v1/users/{id}/ratings", s.listRatings)
 	mux.HandleFunc("GET /api/v1/users/{id}/forecast", s.forecast)

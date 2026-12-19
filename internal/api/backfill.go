@@ -155,12 +155,13 @@ func (s *Server) backfillCore(ctx context.Context, u *model.User, days int) ([]s
 			Location: &model.Location{Latitude: u.Latitude, Longitude: u.Longitude, Timezone: u.Timezone},
 			Weather:  dw.Weather,
 		}
-		if a := aqByDay[dw.Date]; a.PM25 > 0 || a.EAQI > 0 || a.Pollen > 0 {
+		if a := aqByDay[dw.Date]; a.PM25 > 0 || a.EAQI > 0 || a.Pollen > 0 || len(a.PollenPeaks) > 0 || len(a.AirMeans) > 0 {
 			conds.AirQuality = &model.AirQuality{
 				Time:        dw.Date + "T12:00",
 				PM25:        a.PM25,
 				EuropeanAQI: a.EAQI,
 				Pollen:      pollenMap(a.Pollen),
+				PollenPeaks: a.PollenPeaks, AirMeans: a.AirMeans,
 			}
 		}
 		conds.Astro = astro.Compute(localNoonUTC(dw.Date, loc))
@@ -176,6 +177,9 @@ func (s *Server) backfillCore(ctx context.Context, u *model.User, days int) ([]s
 			continue
 		}
 		written = append(written, dw.Date)
+	}
+	if len(written) > 0 {
+		s.featureCache.invalidate(u.ID)
 	}
 	return written, aErr != nil, nil
 }

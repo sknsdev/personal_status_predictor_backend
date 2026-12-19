@@ -408,13 +408,62 @@ paths:
         "502":
           description: Источник гороскопов недоступен (horoscope_failed)
 
+  /api/v1/users/{id}/sensitivity-profile:
+    get:
+      operationId: getSensitivityProfile
+      summary: Связи условий с оценками пользователя
+      tags: [Profile]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+        - name: days
+          in: query
+          description: Число местных календарных дней, включая сегодня
+          schema: { type: integer, minimum: 1, maximum: 730, default: 730 }
+      responses:
+        "200":
+          description: Связи условий с оценками пользователя
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SensitivityProfile" }
+        "400":
+          description: Недопустимый период
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/users/{id}/feature-history:
+    get:
+      operationId: getFeatureHistory
+      summary: Дневные наблюдения и оценки пользователя
+      tags: [Profile]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+        - name: days
+          in: query
+          description: Число местных календарных дней, включая сегодня
+          schema: { type: integer, minimum: 1, maximum: 730, default: 730 }
+      responses:
+        "200":
+          description: Дневные наблюдения и оценки пользователя
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FeatureHistory" }
+        "400":
+          description: Недопустимый период
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
   /api/v1/users/{id}/forecast:
     get:
       operationId: getForecast
       summary: Предсказание самочувствия на завтра
       description: |
-        Цепочка методов по числу оценок: `index_only` (0) → `index_shift` (1–4)
-        → `ridge_regression` (≥5). Kp — официальный 3-day forecast NOAA SWPC
+        Базовые методы по числу оценок: `index_only` (0) → `index_shift` (1–11)
+        → `ridge_regression` (от 12 при положительном R²).
+        С 48 пар возможна `sensitivity_regression` после проверки на более поздних днях. Kp — официальный 3-day forecast NOAA SWPC
         (`kp_source: forecast`), при недоступности — персистентность (`persisted`).
         При ≥12 оценках качество меряется hold-out'ом по времени: `r2`/`mae`
         относятся к оценкам, которых модель не видела.
@@ -1361,6 +1410,14 @@ components:
     AirQuality:
       type: object
       properties:
+        pollen_peaks:
+          type: object
+          description: Максимумы по видам за сутки в зёрнах/м³. Отсутствующий вид неизвестен.
+          additionalProperties: { type: number }
+        air_means:
+          type: object
+          description: Средние доступных почасовых значений EAQI и концентраций загрязнителей
+          additionalProperties: { type: number }
         time: { type: string }
         pm2_5: { type: number }
         pm10: { type: number }
@@ -1626,12 +1683,78 @@ components:
             - type: "null"
         personal: { $ref: "#/components/schemas/Personal" }
 
+    FeatureHistory:
+      type: object
+      properties:
+        user_id: { type: integer, format: int64 }
+        days:
+          type: array
+          items:
+            type: object
+            properties:
+              date: { type: string, format: date }
+              values: { type: object, additionalProperties: { type: number } }
+              rating: { type: number, minimum: 0, maximum: 100 }
+              submitted: { type: string, format: date }
+    SensitivityProfile:
+      type: object
+      description: Исследовательские связи с самооценкой. Нельзя использовать для диагностики.
+      properties:
+        rated_days: { type: integer }
+        factors:
+          type: array
+          items:
+            type: object
+            properties:
+              feature: { type: string }
+              lag_days: { type: integer, minimum: 0, maximum: 3 }
+              samples: { type: integer }
+              exposed_days: { type: integer }
+              threshold: { type: number }
+              effect_size: { type: number }
+              validation_effect: { type: number }
+              validation_interval_95:
+                type: array
+                minItems: 2
+                maxItems: 2
+                items: { type: number }
+              correlation: { type: number }
+              adjusted_p: { type: number }
+              validation_days: { type: integer }
+              prediction_gain: { type: number }
+              direction: { type: string, enum: [unknown, neutral, positive, negative] }
+              confidence: { type: string, enum: [insufficient, insufficient_validation, low, medium, high] }
+              stable: { type: boolean }
+              reliable: { type: boolean }
+
+    PersonalPrediction:
+      type: object
+      properties:
+        applied: { type: boolean }
+        base: { type: number }
+        value: { type: number }
+        reason: { type: string }
+        train_days: { type: integer }
+        validation_days: { type: integer }
+        mae: { type: number }
+        baseline_mae: { type: number }
+        legacy_mae: { type: number }
+        offset: { type: number }
+        factors:
+          type: array
+          items:
+            type: object
+            properties:
+              feature: { type: string }
+              lag_days: { type: integer }
+              contribution: { type: number }
+
     Prediction:
       type: object
       properties:
         value: { type: number, minimum: 0, maximum: 100 }
         confidence: { type: string, enum: [very_low, low, medium, high] }
-        method: { type: string, enum: [index_only, index_shift, ridge_regression] }
+        method: { type: string, enum: [index_only, index_shift, ridge_regression, sensitivity_regression] }
         range_low: { type: number }
         range_high: { type: number }
 
@@ -1684,6 +1807,14 @@ components:
     AQForecast:
       type: object
       properties:
+        pollen_peaks:
+          type: object
+          description: Максимумы по видам за сутки в зёрнах/м³. Отсутствующий вид неизвестен.
+          additionalProperties: { type: number }
+        air_means:
+          type: object
+          description: Средние доступных почасовых значений EAQI и концентраций загрязнителей
+          additionalProperties: { type: number }
         date: { type: string }
         european_aqi: { type: number, description: Среднее за день }
         pm2_5: { type: number }
@@ -1711,6 +1842,7 @@ components:
       properties:
         user_id: { type: integer, format: int64 }
         generated_at: { type: string, format: date-time }
+        personal_prediction: { $ref: "#/components/schemas/PersonalPrediction" }
         prediction: { $ref: "#/components/schemas/Prediction" }
         model: { $ref: "#/components/schemas/ModelInfo" }
         tomorrow: { $ref: "#/components/schemas/ForecastDay" }

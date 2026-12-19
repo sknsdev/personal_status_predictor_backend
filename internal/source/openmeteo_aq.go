@@ -15,23 +15,13 @@ const omAQURL = "https://air-quality-api.open-meteo.com/v1/air-quality"
 func (c *Client) FetchAirQuality(ctx context.Context, lat, lon float64) (*model.AirQuality, error) {
 	u := fmt.Sprintf(
 		"%s?latitude=%s&longitude=%s"+
-			"&hourly=pm10,pm2_5,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone,dust,european_aqi,"+
-			"alder_pollen,birch_pollen,grass_pollen,ragweed_pollen"+
+			airQuery+
 			"&past_days=1&forecast_days=2&timezone=auto",
 		omAQURL, fnum(lat), fnum(lon))
 
 	var r struct {
-		UTCOffsetSeconds int `json:"utc_offset_seconds"`
-		Hourly           struct {
-			PM10 []float64 `json:"pm10"`
-
-			CO    []float64 `json:"carbon_monoxide"`
-			NO2   []float64 `json:"nitrogen_dioxide"`
-			SO2   []float64 `json:"sulphur_dioxide"`
-			Ozone []float64 `json:"ozone"`
-			Dust  []float64 `json:"dust"`
-			HourlyAir
-		} `json:"hourly"`
+		UTCOffsetSeconds int       `json:"utc_offset_seconds"`
+		Hourly           HourlyAir `json:"hourly"`
 	}
 	if err := getJSON(ctx, c.http, u, &r); err != nil {
 		return nil, err
@@ -43,23 +33,16 @@ func (c *Client) FetchAirQuality(ctx context.Context, lat, lon float64) (*model.
 		return nil, fmt.Errorf("air quality: no hourly data")
 	}
 
-	at := func(s []float64) float64 {
-		if idx < len(s) {
-			return s[idx]
-		}
-		return 0
-	}
-
 	aq := &model.AirQuality{
 		Time:        r.Hourly.Time[idx],
 		PM25:        sample(r.Hourly.PM25, idx),
-		PM10:        at(r.Hourly.PM10),
+		PM10:        sample(r.Hourly.PM10, idx),
 		EuropeanAQI: sample(r.Hourly.EuropeanAQI, idx),
-		Ozone:       at(r.Hourly.Ozone),
-		NO2:         at(r.Hourly.NO2),
-		SO2:         at(r.Hourly.SO2),
-		CO:          at(r.Hourly.CO),
-		Dust:        at(r.Hourly.Dust),
+		Ozone:       sample(r.Hourly.Ozone, idx),
+		NO2:         sample(r.Hourly.NO2, idx),
+		SO2:         sample(r.Hourly.SO2, idx),
+		CO:          sample(r.Hourly.CO, idx),
+		Dust:        sample(r.Hourly.Dust, idx),
 	}
 
 	// дневные агрегаты за сегодня — те же величины, что считает FetchAQForecast
@@ -69,14 +52,16 @@ func (c *Client) FetchAirQuality(ctx context.Context, lat, lon float64) (*model.
 	today := nowN.Format("2006-01-02")
 	days, _ := r.Hourly.days()
 	day := days[today]
+	aq.PollenPeaks = day.PollenPeaks
+	aq.AirMeans = day.AirMeans
 	aq.DayEAQI, aq.DayPM25, aq.DayPollenMax = day.EAQI, day.PM25, day.Pollen
 
 	// пыльца: включаем только ненулевые типы (вне сезона поле пустое)
 	pollen := map[string]float64{
-		"alder":   at(r.Hourly.AlderPollen),
-		"birch":   at(r.Hourly.BirchPollen),
-		"grass":   at(r.Hourly.GrassPollen),
-		"ragweed": at(r.Hourly.RagweedPollen),
+		"alder":   sample(r.Hourly.AlderPollen, idx),
+		"birch":   sample(r.Hourly.BirchPollen, idx),
+		"grass":   sample(r.Hourly.GrassPollen, idx),
+		"ragweed": sample(r.Hourly.RagweedPollen, idx),
 	}
 	for k, v := range pollen {
 		if v == 0 {

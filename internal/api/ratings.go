@@ -55,6 +55,7 @@ func (s *Server) postRating(w http.ResponseWriter, r *http.Request) {
 		s.failUser(w, r, u, http.StatusInternalServerError, "internal")
 		return
 	}
+	s.featureCache.invalidate(id)
 	writeJSON(w, http.StatusCreated, rt)
 }
 

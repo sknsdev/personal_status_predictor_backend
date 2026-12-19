@@ -20,10 +20,12 @@ type DayWeather struct {
 
 // DayAQ — один прошедший день: агрегат качества воздуха по часам.
 type DayAQ struct {
-	Date   string  `json:"date"`
-	EAQI   float64 `json:"european_aqi"`
-	PM25   float64 `json:"pm2_5"`
-	Pollen float64 `json:"pollen_sum"`
+	AirMeans    map[string]float64 `json:"air_means,omitempty"`
+	PollenPeaks map[string]float64 `json:"pollen_peaks,omitempty"`
+	Date        string             `json:"date"`
+	EAQI        float64            `json:"european_aqi"`
+	PM25        float64            `json:"pm2_5"`
+	Pollen      float64            `json:"pollen_sum"`
 }
 
 // FetchPastDays — прошедшие дни погоды (сегодня и завтра исключены).
@@ -129,7 +131,7 @@ func (c *Client) FetchPastDays(ctx context.Context, lat, lon float64, days int) 
 func (c *Client) FetchPastAQDays(ctx context.Context, lat, lon float64, days int) ([]DayAQ, error) {
 	u := fmt.Sprintf(
 		"%s?latitude=%s&longitude=%s&past_days=%d&forecast_days=0"+
-			"&hourly=european_aqi,pm2_5,alder_pollen,birch_pollen,grass_pollen,ragweed_pollen"+
+			airQuery+
 			"&timezone=auto",
 		omAQURL, fnum(lat), fnum(lon), days)
 
