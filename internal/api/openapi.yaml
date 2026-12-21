@@ -2026,7 +2026,6 @@ components:
           type: object
           description: Средние доступных почасовых значений EAQI и концентраций загрязнителей
           additionalProperties: { type: number }
-        date: { type: string }
         european_aqi: { type: number, description: Среднее за день }
         pm2_5: { type: number }
         pollen_sum: { type: number, description: Максимум суммы пыльцы за час }
@@ -2048,6 +2047,33 @@ components:
             day_index: { $ref: "#/components/schemas/DayIndex" }
             astro: { $ref: "#/components/schemas/Astro" }
 
+    ForecastRange:
+      type: object
+      description: Минимум и максимум индекса по сопоставимым погодным моделям
+      required: [min, max]
+      properties:
+        min: { type: number }
+        max: { type: number }
+
+    PlanningIndex:
+      type: object
+      required: [day_index, updated_at]
+      properties:
+        day_index: { $ref: "#/components/schemas/DayIndex" }
+        model_range: { $ref: "#/components/schemas/ForecastRange" }
+        updated_at: { type: string, format: date-time }
+
+    WeeklyForecastDay:
+      type: object
+      required: [date, stale]
+      properties:
+        date: { type: string, format: date }
+        day_index: { $ref: "#/components/schemas/DayIndex" }
+        model_range: { $ref: "#/components/schemas/ForecastRange" }
+        updated_at: { type: string, format: date-time }
+        stale: { type: boolean, description: Последний доступный индекс используется после сбоя или потери покрытия }
+        plan: { $ref: "#/components/schemas/PlanningIndex" }
+
     ForecastResponse:
       type: object
       properties:
@@ -2057,6 +2083,12 @@ components:
         prediction: { $ref: "#/components/schemas/Prediction" }
         model: { $ref: "#/components/schemas/ModelInfo" }
         tomorrow: { $ref: "#/components/schemas/ForecastDay" }
+        week:
+          type: array
+          description: Семь местных календарных дат, начиная с завтра. Для каждой даты доступен текущий индекс и фиксированная на день оценка для планирования.
+          minItems: 7
+          maxItems: 7
+          items: { $ref: "#/components/schemas/WeeklyForecastDay" }
         personal: { $ref: "#/components/schemas/Personal", description: Личная оценка на завтра и справочные сведения }
 
     ProfileFactor:

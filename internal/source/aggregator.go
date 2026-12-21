@@ -29,8 +29,8 @@ type Aggregator struct {
 	kpCache *cache.TTL[*model.KpIndex]   // общий кэш: космическая погода + прогноз на завтра
 	climate *climateSource               // сезонные нормы (кэш по ячейке + месяц)
 
-	kpForecastCache *cache.TTL[kpForecast] // прогнозный Kp SWPC по дате
-	forecastCache   *cache.TTL[*model.ForecastDay]
+	kpForecastCache *cache.TTL[[]kpRow] // общий ряд прогнозных интервалов SWPC
+	forecastCache   *cache.TTL[*forecastWeek]
 	horoscopeCache  *cache.TTL[*model.Horoscope]
 
 	gridStep        float64
@@ -49,8 +49,8 @@ func NewAggregator(cfg config.Config) *Aggregator {
 	a := &Aggregator{
 		client:          NewClient(cfg.HTTPTimeout),
 		kpCache:         cache.Named[*model.KpIndex]("kp", cfg.GlobalTTL),
-		kpForecastCache: cache.Named[kpForecast]("kp_forecast", cfg.GlobalTTL),
-		forecastCache:   cache.Named[*model.ForecastDay]("forecast", cfg.ForecastTTL),
+		kpForecastCache: cache.Named[[]kpRow]("kp_forecast", cfg.GlobalTTL),
+		forecastCache:   cache.Named[*forecastWeek]("forecast", cfg.ForecastTTL),
 		horoscopeCache:  cache.Named[*model.Horoscope]("horoscope", cfg.GlobalTTL),
 		climate:         &climateSource{cache: cache.Named[*model.ClimateNormals]("climate", cfg.ClimateTTL), years: cfg.ClimateYears},
 		gridStep:        cfg.GridStep,
@@ -207,97 +207,6 @@ func (a *Aggregator) climateFor(ctx context.Context, lat, lon float64, month tim
 		return nil
 	}
 	return v
-}
-
-// Интервал местных суток с учётом переходов на летнее время.
-func (a *Aggregator) kpForDay(ctx context.Context, date, zone string) (kpForecast, error) {
-	return a.kpForecastCache.GetOrFetch(ctx, "kpfc:"+date+"|"+zone, func(ctx context.Context) (kpForecast, error) {
-		loc, err := time.LoadLocation(zone)
-		if err != nil {
-			return kpForecast{}, err
-		}
-		from, err := time.ParseInLocation(time.DateOnly, date, loc)
-		if err != nil {
-			return kpForecast{}, err
-		}
-		kp, err := a.client.fetchKpWindow(ctx, from, from.AddDate(0, 0, 1))
-		metrics.ObserveSource("kp_forecast", err)
-		return kp, err
-	})
-}
-
-// Forecast — сводка условий на завтра для точки (кэш по ячейке сетки).
-// Погодный прогноз обязателен; отказ качества воздуха не ломает прогноз.
-// Kp на завтра — прогноз SWPC (3-day forecast), fallback — персистентность.
-func (a *Aggregator) Forecast(ctx context.Context, lat, lon float64) (*model.ForecastDay, error) {
-	key := a.gridKey(lat, lon)
-	return a.forecastCache.GetOrFetch(ctx, key, func(ctx context.Context) (*model.ForecastDay, error) {
-		var (
-			wg           sync.WaitGroup
-			wf           *model.ForecastWeather
-			alternatives []*model.ForecastWeather
-			aqf          *model.AQForecast
-			errW         error
-			errA         error
-		)
-		var scales *model.NOAAScales
-		if a.scales != nil {
-			wg.Go(func() {
-				scales, _ = a.scales.load(ctx, a, lat, lon)
-			})
-		}
-		wg.Add(2)
-		go func() { defer wg.Done(); wf, alternatives, errW = a.client.weatherForecasts(ctx, lat, lon) }()
-		go func() { defer wg.Done(); aqf, errA = a.client.FetchAQForecast(ctx, lat, lon) }()
-		wg.Wait()
-		if errW != nil {
-			return nil, errW
-		}
-		if errA != nil || (aqf != nil && aqf.Date != wf.Date) {
-			aqf = nil
-		}
-		f := &model.ForecastDay{ForecastWeather: wf, AQForecast: aqf}
-		if scales != nil {
-			f.SpaceForecast = scales.Outlook
-		}
-
-		// Kp завтра: прогноз SWPC, при отказе — текущее значение
-		if wf != nil {
-			if kp, kerr := a.kpForDay(ctx, wf.Date, wf.Timezone); kerr == nil {
-				f.KpAssumed = math.Round(kp.mean*100) / 100
-				f.StormLevel = &kp.storm
-				f.KpSource = "forecast"
-			}
-		}
-		if f.KpSource == "" {
-			if kp, kerr := a.kpCache.GetOrFetch(ctx, "kp", func(ctx context.Context) (*model.KpIndex, error) {
-				k, ferr := a.client.FetchKp(ctx)
-				metrics.ObserveSource("kp", ferr)
-				return k, ferr
-			}); kerr == nil && kp != nil {
-				f.KpAssumed = kp.Kp
-			}
-			f.KpSource = "persisted"
-		}
-
-		// индекс завтра — с сезонной нормой точки, если она уже известна
-		var climate *model.ClimateNormals
-		if wf != nil {
-			if day, derr := time.Parse("2006-01-02", wf.Date); derr == nil {
-				climate = a.climateFor(ctx, lat, lon, day.Month())
-			}
-		}
-		f.DayIndex = wellbeing.ForecastDayIndex(f, climate)
-		compareModels(f, alternatives, climate)
-		// астроблок завтра — полдень прогнозного дня (масштаб солнечной
-		// геометрии на день, знаки/ретро не меняются в течение суток)
-		if wf != nil {
-			if day, derr := time.Parse("2006-01-02", wf.Date); derr == nil {
-				f.Astro = astro.Compute(time.Date(day.Year(), day.Month(), day.Day(), 12, 0, 0, 0, time.UTC))
-			}
-		}
-		return f, nil
-	})
 }
 
 // WarmGlobal — прогрев глобальных кэшей источников при старте

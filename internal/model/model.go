@@ -315,7 +315,7 @@ type ForecastWeather struct {
 type AQForecast struct {
 	AirMeans    map[string]float64 `json:"air_means,omitempty"`
 	PollenPeaks map[string]float64 `json:"pollen_peaks,omitempty"`
-	Date        string             `json:"date"`
+	Date        string             `json:"-"`
 	EAQI        float64            `json:"european_aqi"`
 	PM25        float64            `json:"pm2_5"`
 	PollenSum   float64            `json:"pollen_sum"` // максимум суммы зёрен/м³ за час дня
@@ -333,6 +333,31 @@ type ForecastDay struct {
 	KpSource   string    `json:"kp_source,omitempty"` // "persisted" | "forecast" — откуда оценка Kp
 	DayIndex   *DayIndex `json:"day_index"`
 	Astro      *Astro    `json:"astro,omitempty"` // астро-снапшот полудня завтрашнего дня
+}
+
+// ForecastRange is the min and max score across comparable weather models.
+type ForecastRange struct {
+	Min float64 `json:"min"`
+	Max float64 `json:"max"`
+}
+
+// PlanningIndex holds the first usable index and model range published for a
+// target date during the current local day.
+type PlanningIndex struct {
+	DayIndex   *DayIndex      `json:"day_index"`
+	ModelRange *ForecastRange `json:"model_range,omitempty"`
+	UpdatedAt  time.Time      `json:"updated_at"`
+}
+
+// WeeklyForecastDay pairs the stable planning index with the latest forecast.
+// A date without a usable forecast still has a row.
+type WeeklyForecastDay struct {
+	Date       string         `json:"date"`
+	DayIndex   *DayIndex      `json:"day_index,omitempty"`
+	ModelRange *ForecastRange `json:"model_range,omitempty"`
+	UpdatedAt  *time.Time     `json:"updated_at,omitempty"`
+	Stale      bool           `json:"stale"`
+	Plan       *PlanningIndex `json:"plan,omitempty"`
 }
 
 // Exposure — сводка почасовых данных местного дня. nil означает пропуск.

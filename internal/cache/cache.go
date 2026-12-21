@@ -38,14 +38,24 @@ func Named[V any](name string, ttl time.Duration) *TTL[V] {
 }
 
 func (c *TTL[V]) GetOrFetch(ctx context.Context, key string, fetch func(context.Context) (V, error)) (V, error) {
+	return c.GetOrRefresh(ctx, key, nil, func(ctx context.Context, _ V) (V, error) {
+		return fetch(ctx)
+	})
+}
+
+// GetOrRefresh can invalidate a fresh entry and passes the last value to the
+// refresh callback, including when that value has expired.
+func (c *TTL[V]) GetOrRefresh(ctx context.Context, key string, valid func(V) bool, refresh func(context.Context, V) (V, error)) (V, error) {
 	var zero V
+	fresh := func(e entry[V], ok bool) bool {
+		return ok && time.Now().Before(e.exp) && (valid == nil || valid(e.val))
+	}
 
 	// быстрый путь без блокировки на запись
 	c.mu.RLock()
 	e, ok := c.items[key]
-	fresh := ok && time.Now().Before(e.exp)
 	c.mu.RUnlock()
-	if fresh {
+	if fresh(e, ok) {
 		if c.name != "" {
 			metrics.ObserveCache(c.name, true)
 		}
@@ -58,13 +68,13 @@ func (c *TTL[V]) GetOrFetch(ctx context.Context, key string, fetch func(context.
 	v, err, _ := c.sf.Do(key, func() (any, error) {
 		// double-check: пока мы ждали flight, другой горутин мог уже записать значение
 		c.mu.RLock()
-		if e, ok := c.items[key]; ok && time.Now().Before(e.exp) {
-			c.mu.RUnlock()
+		e, ok := c.items[key]
+		c.mu.RUnlock()
+		if fresh(e, ok) {
 			return e.val, nil
 		}
-		c.mu.RUnlock()
 
-		val, err := fetch(ctx)
+		val, err := refresh(ctx, e.val)
 		if err != nil {
 			return zero, err
 		}

@@ -122,9 +122,17 @@ func kpWindow(rows []kpRow, from, to time.Time) (kpForecast, error) {
 	return out, nil
 }
 
-func (c *Client) fetchKpWindow(ctx context.Context, from, to time.Time) (kpForecast, error) {
+func (c *Client) fetchKpRows(ctx context.Context) ([]kpRow, error) {
 	var rows []kpRow
 	if err := getJSON(ctx, c.http, swpcKpForecastURL, &rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func (c *Client) fetchKpWindow(ctx context.Context, from, to time.Time) (kpForecast, error) {
+	rows, err := c.fetchKpRows(ctx)
+	if err != nil {
 		return kpForecast{}, err
 	}
 	return kpWindow(rows, from, to)

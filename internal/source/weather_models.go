@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"sync"
 	"time"
@@ -46,7 +47,20 @@ func (c *Client) FetchWeatherForecast(ctx context.Context, lat, lon float64) (*m
 }
 
 func (c *Client) weatherForecasts(ctx context.Context, lat, lon float64) (*model.ForecastWeather, []*model.ForecastWeather, error) {
-	var results [len(weatherModels)]*model.ForecastWeather
+	series, loc, err := c.weatherForecastSeries(ctx, lat, lon, 2)
+	if err != nil {
+		return nil, nil, err
+	}
+	date := time.Now().In(loc).AddDate(0, 0, 1).Format(time.DateOnly)
+	w, others := selectForecast(series, date)
+	if w == nil {
+		return nil, nil, fmt.Errorf("weather forecast: no row for %s", date)
+	}
+	return w, others, nil
+}
+
+func (c *Client) weatherForecastSeries(ctx context.Context, lat, lon float64, days int) ([len(weatherModels)]weatherSeries, *time.Location, error) {
+	var results [len(weatherModels)]weatherSeries
 	var errs [len(weatherModels)]error
 	var wg sync.WaitGroup
 	for i, name := range weatherModels {
@@ -57,23 +71,35 @@ func (c *Client) weatherForecasts(ctx context.Context, lat, lon float64) (*model
 				defer cancel()
 				request = limited
 			}
-			results[i], errs[i] = c.forecastModel(request, lat, lon, name)
+			results[i], errs[i] = c.forecastModel(request, lat, lon, name, days)
 			metrics.ObserveSource("forecast_"+name, errs[i])
 		})
 	}
 	wg.Wait()
-	// При неполном основном ряде предпочитаем полную модель той же даты.
+	for _, s := range results {
+		if s.location != nil {
+			return results, s.location, nil
+		}
+	}
+	return results, nil, errs[0]
+}
+
+func selectForecast(series [len(weatherModels)]weatherSeries, date string) (*model.ForecastWeather, []*model.ForecastWeather) {
+	var results [len(weatherModels)]*model.ForecastWeather
+	for i, s := range series {
+		results[i] = s.days[date]
+	}
 	for i, w := range results {
-		if comparableForecast(w) && (results[0] == nil || w.Date == results[0].Date) {
-			return w, results[i+1:], nil
+		if comparableForecast(w) {
+			return w, results[i+1:]
 		}
 	}
 	for i, w := range results {
 		if w != nil {
-			return w, results[i+1:], nil
+			return w, results[i+1:]
 		}
 	}
-	return nil, nil, errs[0]
+	return nil, nil
 }
 
 func comparableForecast(w *model.ForecastWeather) bool {

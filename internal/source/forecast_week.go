@@ -1,0 +1,239 @@
+package source
+
+import (
+	"context"
+	"errors"
+	"math"
+	"sync"
+	"time"
+
+	"psp/internal/astro"
+	"psp/internal/metrics"
+	"psp/internal/model"
+	"psp/internal/wellbeing"
+)
+
+const (
+	planningDays   = 7
+	maxForecastAge = 6 * time.Hour
+)
+
+type forecastEntry struct {
+	forecast *model.ForecastDay
+	summary  model.WeeklyForecastDay
+}
+
+type forecastWeek struct {
+	location *time.Location
+	asOf     string
+	days     [planningDays]forecastEntry
+}
+
+func (w *forecastWeek) valid(now time.Time) bool {
+	if w.asOf != now.In(w.location).Format(time.DateOnly) {
+		return false
+	}
+	for _, day := range w.days {
+		if day.summary.Stale && now.Sub(*day.summary.UpdatedAt) >= maxForecastAge {
+			return false
+		}
+	}
+	return true
+}
+
+// Forecast returns tomorrow's detailed forecast.
+func (a *Aggregator) Forecast(ctx context.Context, lat, lon float64) (*model.ForecastDay, error) {
+	f, _, err := a.WeeklyForecast(ctx, lat, lon)
+	return f, err
+}
+
+// WeeklyForecast returns the detailed tomorrow forecast and seven local dates
+// starting tomorrow, all built from the same refresh.
+func (a *Aggregator) WeeklyForecast(ctx context.Context, lat, lon float64) (*model.ForecastDay, []model.WeeklyForecastDay, error) {
+	key := a.gridKey(lat, lon)
+	valid := func(w *forecastWeek) bool {
+		return w.valid(time.Now())
+	}
+	refresh := func(ctx context.Context, previous *forecastWeek) (*forecastWeek, error) {
+		return a.refreshForecastWeek(ctx, lat, lon, previous)
+	}
+	var w *forecastWeek
+	for {
+		week, err := a.forecastCache.GetOrRefresh(ctx, key, valid, refresh)
+		if err != nil {
+			return nil, nil, err
+		}
+		// A shared refresh started before midnight may complete after midnight.
+		if week.asOf == time.Now().In(week.location).Format(time.DateOnly) {
+			w = week
+			break
+		}
+	}
+	if w.days[0].forecast == nil {
+		return nil, nil, errors.New("weather forecast unavailable for tomorrow")
+	}
+	days := make([]model.WeeklyForecastDay, len(w.days))
+	for i, day := range w.days {
+		days[i] = day.summary
+	}
+	tomorrow := *w.days[0].forecast
+	date, err := time.Parse(time.DateOnly, days[0].Date)
+	if err != nil {
+		return nil, nil, err
+	}
+	tomorrow.Astro = astro.Compute(date.Add(12 * time.Hour))
+	return &tomorrow, days, nil
+}
+
+func (a *Aggregator) refreshForecastWeek(ctx context.Context, lat, lon float64, previous *forecastWeek) (*forecastWeek, error) {
+	var (
+		wg     sync.WaitGroup
+		series [len(weatherModels)]weatherSeries
+		loc    *time.Location
+		errW   error
+		air    map[string]*model.AQForecast
+		kpRows []kpRow
+		scales *model.NOAAScales
+	)
+	wg.Go(func() {
+		series, loc, errW = a.client.weatherForecastSeries(ctx, lat, lon, planningDays+1)
+	})
+	wg.Go(func() {
+		// CAMS serves at most seven dates including today.
+		air, _, _ = a.client.airForecastDays(ctx, lat, lon, planningDays)
+	})
+	wg.Go(func() {
+		kpRows, _ = a.kpForecastCache.GetOrFetch(ctx, "kp_forecast", func(ctx context.Context) ([]kpRow, error) {
+			rows, err := a.client.fetchKpRows(ctx)
+			metrics.ObserveSource("kp_forecast", err)
+			return rows, err
+		})
+	})
+	if a.scales != nil {
+		wg.Go(func() {
+			scales, _ = a.scales.load(ctx, a, lat, lon)
+		})
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if loc == nil {
+		if previous == nil {
+			return nil, errW
+		}
+		loc = previous.location
+	}
+
+	now := time.Now().UTC()
+	local := now.In(loc)
+	out := &forecastWeek{location: loc, asOf: local.Format(time.DateOnly)}
+	normals := make(map[time.Month]*model.ClimateNormals)
+	for i := range out.days {
+		target := local.AddDate(0, 0, i+1)
+		date := target.Format(time.DateOnly)
+		old := previous.entry(date)
+		w, alternatives := selectForecast(series, date)
+		var f *model.ForecastDay
+		if w != nil {
+			f = &model.ForecastDay{ForecastWeather: w, AQForecast: air[date]}
+			from := time.Date(target.Year(), target.Month(), target.Day(), 0, 0, 0, 0, loc)
+			if kp, err := kpWindow(kpRows, from, from.AddDate(0, 0, 1)); err == nil {
+				f.KpAssumed = math.Round(kp.mean*100) / 100
+				f.StormLevel = &kp.storm
+				f.KpSource = "forecast"
+			} else if i == 0 {
+				a.persistKp(ctx, f)
+			}
+			if i == 0 {
+				if scales != nil {
+					f.SpaceForecast = scales.Outlook
+				}
+			}
+			climate, ok := normals[target.Month()]
+			if !ok {
+				climate = a.climateFor(ctx, lat, lon, target.Month())
+				normals[target.Month()] = climate
+			}
+			f.DayIndex = wellbeing.ForecastDayIndex(f, climate)
+			compareModels(f, alternatives, climate)
+		}
+		out.days[i] = nextForecastEntry(date, now, loc, f, old)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (w *forecastWeek) entry(date string) forecastEntry {
+	if w != nil {
+		for _, day := range w.days {
+			if day.summary.Date == date {
+				return day
+			}
+		}
+	}
+	return forecastEntry{}
+}
+
+func (a *Aggregator) persistKp(ctx context.Context, f *model.ForecastDay) {
+	kp, err := a.kpCache.GetOrFetch(ctx, "kp", func(ctx context.Context) (*model.KpIndex, error) {
+		k, err := a.client.FetchKp(ctx)
+		metrics.ObserveSource("kp", err)
+		return k, err
+	})
+	if err == nil && kp != nil {
+		f.KpAssumed = kp.Kp
+	}
+	f.KpSource = "persisted"
+}
+
+func nextForecastEntry(date string, now time.Time, loc *time.Location, f *model.ForecastDay, old forecastEntry) forecastEntry {
+	if old.forecast != nil && now.Sub(*old.summary.UpdatedAt) < maxForecastAge {
+		if f == nil || f.DayIndex.Coverage < old.forecast.DayIndex.Coverage ||
+			(comparableForecast(old.forecast.ForecastWeather) && !comparableForecast(f.ForecastWeather)) ||
+			lostAirInputs(old.forecast.AQForecast, f.AQForecast) ||
+			(old.forecast.StormLevel != nil && f.StormLevel == nil) {
+			old.summary.Stale = true
+			return old
+		}
+	}
+	result := forecastEntry{forecast: f, summary: model.WeeklyForecastDay{Date: date}}
+	if f == nil {
+		result.summary.Plan = old.summary.Plan
+		return result
+	}
+	result.summary.DayIndex = f.DayIndex
+	result.summary.UpdatedAt = &now
+	if len(f.ModelScores) > 1 {
+		lo, hi := f.DayIndex.Score, f.DayIndex.Score
+		for _, score := range f.ModelScores {
+			lo, hi = min(lo, score), max(hi, score)
+		}
+		result.summary.ModelRange = &model.ForecastRange{Min: lo, Max: hi}
+	}
+	plan := old.summary.Plan
+	if plan == nil || plan.UpdatedAt.In(loc).Format(time.DateOnly) != now.In(loc).Format(time.DateOnly) {
+		plan = &model.PlanningIndex{DayIndex: f.DayIndex, ModelRange: result.summary.ModelRange, UpdatedAt: now}
+	}
+	result.summary.Plan = plan
+	return result
+}
+
+func lostAirInputs(old, next *model.AQForecast) bool {
+	if old == nil {
+		return false
+	}
+	if next == nil {
+		return true
+	}
+	for _, key := range []string{"eaqi", "pm25"} {
+		_, had := old.AirMeans[key]
+		_, has := next.AirMeans[key]
+		if had && !has {
+			return true
+		}
+	}
+	return false
+}

@@ -8,14 +8,28 @@ import (
 	"psp/internal/model"
 )
 
-func (c *Client) forecastModel(ctx context.Context, lat, lon float64, name string) (*model.ForecastWeather, error) {
+type weatherSeries struct {
+	location *time.Location
+	days     map[string]*model.ForecastWeather
+}
+
+func forecastLocation(zone string, offset int) *time.Location {
+	if zone != "" {
+		if loc, err := time.LoadLocation(zone); err == nil {
+			return loc
+		}
+	}
+	return time.FixedZone(zone, offset)
+}
+
+func (c *Client) forecastModel(ctx context.Context, lat, lon float64, name string, days int) (weatherSeries, error) {
 	u := fmt.Sprintf(
 		"%s?latitude=%s&longitude=%s"+
 			hourlyExposure+"&daily=temperature_2m_max,temperature_2m_min,pressure_msl_max,pressure_msl_min,"+
 			"precipitation_sum,wind_speed_10m_max,uv_index_max,relative_humidity_2m_mean,"+
 			"sunrise,sunset,daylight_duration"+
-			"&past_days=1&forecast_days=2&timezone=auto",
-		omForecastURL, fnum(lat), fnum(lon))
+			"&past_days=1&forecast_days=%d&timezone=auto",
+		omForecastURL, fnum(lat), fnum(lon), days)
 
 	if name != bestMatch {
 		u += "&models=" + name
@@ -40,19 +54,16 @@ func (c *Client) forecastModel(ctx context.Context, lat, lon float64, name strin
 		} `json:"daily"`
 	}
 	if err := getJSON(ctx, c.http, u, &r); err != nil {
-		return nil, err
+		return weatherSeries{}, err
 	}
 
-	tomorrow := time.Now().UTC().
-		Add(time.Duration(r.UTCOffsetSeconds)*time.Second).
-		AddDate(0, 0, 1).Format("2006-01-02")
-
+	out := weatherSeries{
+		location: forecastLocation(r.Timezone, r.UTCOffsetSeconds),
+		days:     make(map[string]*model.ForecastWeather, len(r.Daily.Time)),
+	}
 	for i, d := range r.Daily.Time {
-		if d != tomorrow {
-			continue
-		}
 		if !present(r.Daily.TempMin, i) || !present(r.Daily.TempMax, i) || *r.Daily.TempMin[i] > *r.Daily.TempMax[i] {
-			return nil, fmt.Errorf("%s: missing or invalid daily temperature", name)
+			continue
 		}
 		at := func(s []*float64) float64 { return sample(s, i) }
 		str := func(s []string) string {
@@ -61,7 +72,7 @@ func (c *Client) forecastModel(ctx context.Context, lat, lon float64, name strin
 			}
 			return ""
 		}
-		return &model.ForecastWeather{
+		out.days[d] = &model.ForecastWeather{
 			Timezone:        r.Timezone,
 			WeatherModel:    name,
 			Date:            d,
@@ -78,38 +89,54 @@ func (c *Client) forecastModel(ctx context.Context, lat, lon float64, name strin
 			DaylightSeconds: sample(r.Daily.DaylightDuration, i),
 			Exposure:        r.Hourly.day(d),
 			DaylightKnown:   present(r.Daily.DaylightDuration, i),
-		}, nil
+		}
 	}
-	return nil, fmt.Errorf("weather forecast: no row for %s", tomorrow)
+	if len(out.days) == 0 {
+		return weatherSeries{}, fmt.Errorf("%s: no valid daily weather rows", name)
+	}
+	return out, nil
 }
 
 // FetchAQForecast — завтрашнее качество воздуха: средние за день EAQI и PM2.5,
 // максимум суммы пыльцы по часам.
 func (c *Client) FetchAQForecast(ctx context.Context, lat, lon float64) (*model.AQForecast, error) {
+	days, loc, err := c.airForecastDays(ctx, lat, lon, 2)
+	if err != nil {
+		return nil, err
+	}
+	tomorrow := time.Now().In(loc).AddDate(0, 0, 1).Format(time.DateOnly)
+	if a := days[tomorrow]; a != nil {
+		return a, nil
+	}
+	return nil, fmt.Errorf("air quality forecast: no data for %s", tomorrow)
+}
+
+func (c *Client) airForecastDays(ctx context.Context, lat, lon float64, count int) (map[string]*model.AQForecast, *time.Location, error) {
 	u := fmt.Sprintf(
 		"%s?latitude=%s&longitude=%s"+
 			airQuery+
-			"&forecast_days=2&timezone=auto",
-		omAQURL, fnum(lat), fnum(lon))
+			"&forecast_days=%d&timezone=auto",
+		omAQURL, fnum(lat), fnum(lon), count)
 
 	var r struct {
+		Timezone         string    `json:"timezone"`
 		UTCOffsetSeconds int       `json:"utc_offset_seconds"`
 		Hourly           HourlyAir `json:"hourly"`
 	}
 	if err := getJSON(ctx, c.http, u, &r); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-
-	tomorrow := time.Now().UTC().
-		Add(time.Duration(r.UTCOffsetSeconds)*time.Second).
-		AddDate(0, 0, 1).Format("2006-01-02")
 
 	days, _ := r.Hourly.days()
-	a, ok := days[tomorrow]
-	if !ok {
-		return nil, fmt.Errorf("air quality forecast: no hourly rows for %s", tomorrow)
+	out := make(map[string]*model.AQForecast, len(days))
+	for date, a := range days {
+		_, hasEAQI := a.AirMeans["eaqi"]
+		_, hasPM25 := a.AirMeans["pm25"]
+		if hasEAQI || hasPM25 || len(a.PollenPeaks) > 0 {
+			out[date] = &model.AQForecast{Date: date, EAQI: a.EAQI, PM25: a.PM25, PollenSum: a.Pollen, PollenPeaks: a.PollenPeaks, AirMeans: a.AirMeans}
+		}
 	}
-	return &model.AQForecast{Date: tomorrow, EAQI: a.EAQI, PM25: a.PM25, PollenSum: a.Pollen, PollenPeaks: a.PollenPeaks, AirMeans: a.AirMeans}, nil
+	return out, forecastLocation(r.Timezone, r.UTCOffsetSeconds), nil
 }
 
 func atOr(s []float64, i int) float64 {

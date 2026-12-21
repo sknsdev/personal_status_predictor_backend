@@ -180,7 +180,7 @@ func (s *Server) forecastCore(ctx context.Context, u *model.User) (map[string]an
 		})
 	}
 
-	f, err := s.agg.Forecast(ctx, u.Latitude, u.Longitude)
+	f, week, err := s.agg.WeeklyForecast(ctx, u.Latitude, u.Longitude)
 	if err != nil {
 		return nil, errForecastSource
 	}
@@ -195,7 +195,7 @@ func (s *Server) forecastCore(ctx context.Context, u *model.User) (map[string]an
 	pred, info := wellbeing.Predict(samples, wellbeing.FeaturesFromForecast(f), tomorrowIndex)
 
 	info.Replay = wellbeing.Replay(samples)
-	if f.DayIndex.Coverage < 80 || (f.ModelSpread != nil && *f.ModelSpread >= 10) {
+	if week[0].Stale || f.DayIndex.Coverage < 80 || (f.ModelSpread != nil && *f.ModelSpread >= 10) {
 		pred.Confidence = "very_low"
 	}
 	personalPrediction := s.applySensitivity(ctx, u, f, samples, &pred)
@@ -206,6 +206,7 @@ func (s *Server) forecastCore(ctx context.Context, u *model.User) (map[string]an
 		"prediction":          pred,
 		"model":               info,
 		"tomorrow":            f,
+		"week":                week,
 	}
 
 	// персональный прогноз на завтра: личная ML-поправка
