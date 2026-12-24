@@ -48,9 +48,7 @@ func (s *Store) CreateUserWithAuth(ctx context.Context, email, passwordHash, nam
 	if lat != nil && lon != nil {
 		latVal, lonVal = *lat, *lon
 	}
-	if birthDate != nil && *birthDate == "" {
-		birthDate = nil
-	}
+	birthDate = birthDateOrNULL(birthDate)
 	row := s.pool.QueryRow(ctx,
 		`INSERT INTO users (name, email, password_hash, latitude, longitude, timezone, locale, api_token, birth_date, sun_sign)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)

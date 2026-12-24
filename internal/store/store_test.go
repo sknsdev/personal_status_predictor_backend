@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"os"
 	"testing"
 	"time"
 )
@@ -25,5 +27,72 @@ func TestDayInLocation(t *testing.T) {
 		if got := dayInLocation(moment, c.tz); got != c.want {
 			t.Errorf("dayInLocation(%q) = %q, want %q", c.tz, got, c.want)
 		}
+	}
+}
+
+func TestBirthDateOrNULL(t *testing.T) {
+	if got := birthDateOrNULL(nil); got != nil {
+		t.Errorf("birthDateOrNULL(nil) = %v, want nil", *got)
+	}
+	empty := ""
+	if got := birthDateOrNULL(&empty); got != nil {
+		t.Errorf("birthDateOrNULL(\"\") = %q, want nil", *got)
+	}
+	date := "1990-05-01"
+	if got := birthDateOrNULL(&date); got == nil || *got != date {
+		t.Errorf("birthDateOrNULL(%q) = %v, want same pointer", date, got)
+	}
+}
+
+// TestUpdateUserClearsBirthDateIntegration проверяет реальный UPDATE по
+// DATE-колонке: PATCH с birth_date:"" очищает дату и солнечный знак, а не
+// падает в PostgreSQL. Запускается только при PSP_TEST_DB_URL.
+func TestUpdateUserClearsBirthDateIntegration(t *testing.T) {
+	url := os.Getenv("PSP_TEST_DB_URL")
+	if url == "" {
+		t.Skip("PSP_TEST_DB_URL не задан — интеграционный тест пропущен")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	st, err := Connect(ctx, url)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	birth := "1990-05-01"
+	u, err := st.CreateUser(ctx, "birth date test", 0, 0, "UTC", "en", &birth, "taurus")
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	defer func() {
+		bg, c := context.WithTimeout(context.Background(), 5*time.Second)
+		defer c()
+		_, _ = st.pool.Exec(bg, `DELETE FROM users WHERE id = $1`, u.ID)
+	}()
+
+	empty := ""
+	got, err := st.UpdateUser(ctx, u.ID, nil, nil, nil, nil, nil, &empty, "")
+	if err != nil {
+		t.Fatalf("UpdateUser(clear birth_date): %v", err)
+	}
+	if got.BirthDate != nil || got.SunSign != "" {
+		t.Errorf("after clear: birth_date=%v sun_sign=%q, want nil/empty", got.BirthDate, got.SunSign)
+	}
+
+	legacy, err := st.CreateUser(ctx, "birth date legacy", 0, 0, "UTC", "en", &empty, "")
+	if err != nil {
+		t.Fatalf("CreateUser(empty birth_date): %v", err)
+	}
+	defer func() {
+		bg, c := context.WithTimeout(context.Background(), 5*time.Second)
+		defer c()
+		_, _ = st.pool.Exec(bg, `DELETE FROM users WHERE id = $1`, legacy.ID)
+	}()
+	if legacy.BirthDate != nil {
+		t.Errorf("legacy create: birth_date=%q, want nil", *legacy.BirthDate)
 	}
 }

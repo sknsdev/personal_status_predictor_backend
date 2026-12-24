@@ -56,6 +56,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /openapi.yaml", s.openapiHandler)
 	mux.HandleFunc("GET /docs", s.docsHandler)
 	mux.HandleFunc("GET /api/v1/i18n", s.i18nCatalog)
+	mux.HandleFunc("GET /api/v1/config", s.clientConfig)
 	mux.HandleFunc("POST /api/v1/users", s.createUser)
 	// Аутентификация: email/пароль и OAuth (docs/auth-contract.md).
 	mux.HandleFunc("GET /api/v1/auth/providers", s.authProviders)

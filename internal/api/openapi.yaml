@@ -15,7 +15,7 @@ info:
     Токен выдаётся при `POST /api/v1/users` и при `POST /users/{id}/token/reset`
     (в остальных ответах скрыт). Чужой `{id}` → `403 forbidden`.
     Публичны только координатные запросы (`lat`+`lon`), `/healthz`, `/metrics`,
-    `/openapi.yaml`, `/docs`, `/api/v1/i18n` — их защищает rate limit
+    `/openapi.yaml`, `/docs`, `/api/v1/i18n`, `/api/v1/config` — их защищает rate limit
     (token bucket, `429 rate_limited`).
 
     ### Админ-API
@@ -145,6 +145,29 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/I18nResponse" }
+
+  /api/v1/config:
+    get:
+      operationId: getClientConfig
+      summary: Публичные лимиты backend для клиентского UI
+      description: |
+        Значения конфигурации, которые клиент использует до запроса
+        (например, максимальное окно `days` для `POST /users/{id}/backfill`).
+      security: []
+      tags: [System]
+      responses:
+        "200":
+          description: Лимиты
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [backfill_max_days]
+                properties:
+                  backfill_max_days:
+                    type: integer
+                    minimum: 1
+                    description: Максимум дней backfill (PSP_BACKFILL_MAX_DAYS; по умолчанию 92)
 
   /api/v1/users:
     post:
@@ -625,15 +648,16 @@ paths:
         Для каждого ещё не покрытого локального дня пишется снапшот с погодой,
         AQ и посчитанным индексом (по климат-норме того месяца). Уже покрытые
         дни пропускаются — повторный вызов пишет 0. Потолок — PSP_BACKFILL_MAX_DAYS
-        (по умолчанию 92, лимит Open-Meteo). Вместе с оценками задним числом
+        (по умолчанию 92, лимит Open-Meteo); текущее значение отдаёт
+        `GET /api/v1/config` (`backfill_max_days`). Вместе с оценками задним числом
         (`rated_at`) позволяет быстро набрать обучающие пары.
       tags: [Ratings]
       parameters:
         - $ref: "#/components/parameters/UserId"
         - name: days
           in: query
-          schema: { type: integer, default: 30, minimum: 1, maximum: 92 }
-          description: Сколько прошедших дней заполнить (1..PSP_BACKFILL_MAX_DAYS)
+          schema: { type: integer, default: 30, minimum: 1 }
+          description: Сколько прошедших дней заполнить (1..backfill_max_days из GET /api/v1/config)
       responses:
         "200":
           description: Сколько дней записано и какие именно
@@ -675,8 +699,14 @@ paths:
       operationId: setNotify
       summary: Настроить утренний дайджест (местный час + webhook)
       description: |
-        `null`/отсутствие поля выключает настройку. Каждый местный день, когда
-        время перешагнуло `hour`, сервер отправляет POST на `webhook_url`:
+        Частичное обновление настроек дайджеста: отсутствующее поле сохраняет
+        текущее значение, `null` (или пустой `webhook_url`) очищает его.
+        Включение дайджеста (`hour` задан числом) требует `webhook_url` —
+        нового в этом запросе или уже сохранённого; иначе `400 webhook_required`.
+        `webhook_url` валидируется всегда, даже без `hour` (`webhook_invalid`).
+
+        Каждый местный день, когда время перешагнуло `hour`, сервер отправляет
+        POST на `webhook_url`:
 
         ```json
         {
@@ -704,8 +734,12 @@ paths:
             examples:
               enable:
                 value: { hour: 8, webhook_url: "https://example.com/hook" }
+              updateHourKeepingWebhook:
+                value: { hour: 9 }
+              updateWebhookKeepingHour:
+                value: { webhook_url: "https://example.com/new-hook" }
               disable:
-                value: { hour: null, webhook_url: null }
+                value: { hour: null }
       responses:
         "200":
           description: Пользователь с обновлёнными настройками (токен скрыт)
@@ -1344,7 +1378,7 @@ components:
 
   responses:
     BadRequest:
-      description: "Некорректный запрос (коды: invalid_json, invalid_id, name_required, invalid_coords, locale_invalid, value_range, limit_range, rated_at_invalid, from_invalid, to_invalid, point_required, days_range, hour_range, webhook_invalid, profile_low_data, export_bad_format, birth_date_invalid, horoscope_no_birth_date, horoscope_bad_sign)"
+      description: "Некорректный запрос (коды: invalid_json, invalid_id, name_required, invalid_coords, locale_invalid, value_range, limit_range, rated_at_invalid, from_invalid, to_invalid, point_required, days_range, hour_range, webhook_invalid, webhook_required, profile_low_data, export_bad_format, birth_date_invalid, horoscope_no_birth_date, horoscope_bad_sign)"
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
@@ -2110,14 +2144,16 @@ components:
 
     NotifyInput:
       type: object
+      description: Частичное обновление; отсутствующие поля не изменяются.
       properties:
         hour:
           type: [integer, "null"]
           minimum: 0
           maximum: 23
+          description: Местный час дайджеста; null = выключить
         webhook_url:
           type: [string, "null"]
-          description: http(s)-адрес; null = выключить дайджест
+          description: http(s)-адрес; null или "" = очистить
 
     BackfillResponse:
       type: object

@@ -128,8 +128,8 @@ func newToken() string {
 	return hex.EncodeToString(b[:])
 }
 
-// CreateUser — birthDate "YYYY-MM-DD" или nil; sunSign вычисляет вызывающий
-// (internal/astro.SunSignAt), store остаётся чистым SQL-слоем.
+// CreateUser — birthDate "YYYY-MM-DD" или nil; пустая строка пишется как NULL.
+// sunSign вычисляет вызывающий (internal/astro.SunSignAt), store остаётся чистым SQL-слоем.
 func (s *Store) CreateUser(ctx context.Context, name string, lat, lon float64, tz, locale string, birthDate *string, sunSign string) (*model.User, error) {
 	if tz == "" {
 		tz = "UTC"
@@ -137,12 +137,22 @@ func (s *Store) CreateUser(ctx context.Context, name string, lat, lon float64, t
 	if locale == "" {
 		locale = "en"
 	}
+	birthDate = birthDateOrNULL(birthDate)
 	row := s.pool.QueryRow(ctx,
 		`INSERT INTO users (name, latitude, longitude, timezone, locale, api_token, birth_date, sun_sign)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		 RETURNING `+userCols,
 		name, lat, lon, tz, locale, newToken(), birthDate, sunSignOrNULL(sunSign))
 	return scanUser(row)
+}
+
+// birthDateOrNULL — пустая строка означает «очищено» и пишется в DATE-колонку
+// как NULL (pgx не умеет биндить "" в DATE).
+func birthDateOrNULL(birthDate *string) *string {
+	if birthDate != nil && *birthDate == "" {
+		return nil
+	}
+	return birthDate
 }
 
 // sunSignOrNULL — пустой знак хранится как NULL.
@@ -230,10 +240,11 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, name *string, lat, lon
 	if locale != nil && *locale != "" {
 		cur.Locale = *locale
 	}
-	// при birthDate == nil сохраняем текущий знак, не затирая его NULL-ом
+	// при birthDate == nil сохраняем текущий знак, не затирая его NULL-ом;
+	// пустая строка очищает дату (NULL) и солнечный знак.
 	var newSign any = sunSignOrNULL(cur.SunSign)
 	if birthDate != nil {
-		cur.BirthDate = birthDate
+		cur.BirthDate = birthDateOrNULL(birthDate)
 		newSign = sunSignOrNULL(sunSign)
 	}
 	row := s.pool.QueryRow(ctx,
