@@ -3,9 +3,11 @@ package source
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"psp/internal/cache"
+	"psp/internal/metrics"
 	"psp/internal/model"
 	"psp/internal/wellbeing"
 )
@@ -44,7 +46,7 @@ func (c *Client) FetchIPG(ctx context.Context) (*model.IPGStatus, error) {
 	}, nil
 }
 
-// FetchKp — планетарный Kp-индекс (NOAA SWPC), минутная серия, берём последний элемент.
+// FetchKp — последнее пригодное измерение планетарного Kp (NOAA SWPC).
 func (c *Client) FetchKp(ctx context.Context) (*model.KpIndex, error) {
 	var r []struct {
 		TimeTag     string   `json:"time_tag"`
@@ -54,15 +56,21 @@ func (c *Client) FetchKp(ctx context.Context) (*model.KpIndex, error) {
 	if err := getJSON(ctx, c.http, swpcKpURL, &r); err != nil {
 		return nil, err
 	}
-	if len(r) == 0 {
-		return nil, fmt.Errorf("swpc: empty kp series")
+	now := time.Now()
+	var latest time.Time
+	var index *model.KpIndex
+	for _, row := range r {
+		t, err := swpcTime(row.TimeTag)
+		if err == nil && now.Sub(t) <= time.Hour && t.Sub(now) <= 5*time.Minute &&
+			t.After(latest) && row.EstimatedKp != nil && *row.EstimatedKp >= 0 && *row.EstimatedKp <= 9 {
+			latest = t
+			index = &model.KpIndex{Time: row.TimeTag, Kp: *row.EstimatedKp}
+		}
 	}
-	last := r[len(r)-1]
-	t, err := swpcTime(last.TimeTag)
-	if err != nil || time.Since(t) > time.Hour || time.Until(t) > 5*time.Minute || last.EstimatedKp == nil || *last.EstimatedKp < 0 || *last.EstimatedKp > 9 {
-		return nil, fmt.Errorf("swpc: invalid or stale kp")
+	if index == nil {
+		return nil, fmt.Errorf("swpc: no recent valid kp")
 	}
-	return &model.KpIndex{Time: last.TimeTag, Kp: *last.EstimatedKp}, nil
+	return index, nil
 }
 
 type kpForecast struct {
@@ -155,8 +163,21 @@ type spaceWeatherSource struct {
 func (s *spaceWeatherSource) name() string { return "space_weather" }
 
 func (s *spaceWeatherSource) run(ctx context.Context, a *Aggregator, _, _ float64) (func(*model.Conditions), error) {
-	ipg, errIPG := s.ipgCache.GetOrFetch(ctx, "ipg", a.client.FetchIPG)
-	kp, errKp := s.kpCache.GetOrFetch(ctx, "kp", a.client.FetchKp)
+	var (
+		wg            sync.WaitGroup
+		ipg           *model.IPGStatus
+		kp            *model.KpIndex
+		errIPG, errKp error
+	)
+	wg.Go(func() {
+		ipg, errIPG = s.ipgCache.GetOrFetch(ctx, "ipg", func(ctx context.Context) (*model.IPGStatus, error) {
+			v, err := a.client.FetchIPG(ctx)
+			metrics.ObserveSource("ipg", err)
+			return v, err
+		})
+	})
+	wg.Go(func() { kp, errKp = a.currentKp(ctx) })
+	wg.Wait()
 	if errIPG != nil && errKp != nil {
 		return nil, errKp
 	}
@@ -167,6 +188,13 @@ func (s *spaceWeatherSource) run(ctx context.Context, a *Aggregator, _, _ float6
 }
 
 func (s *spaceWeatherSource) warm(ctx context.Context, a *Aggregator) {
-	_, _ = s.ipgCache.GetOrFetch(ctx, "ipg", a.client.FetchIPG)
-	_, _ = s.kpCache.GetOrFetch(ctx, "kp", a.client.FetchKp)
+	_, _ = s.run(ctx, a, 0, 0)
+}
+
+func (a *Aggregator) currentKp(ctx context.Context) (*model.KpIndex, error) {
+	return a.kpCache.GetOrFetch(ctx, "kp", func(ctx context.Context) (*model.KpIndex, error) {
+		v, err := a.client.FetchKp(ctx)
+		metrics.ObserveSource("kp", err)
+		return v, err
+	})
 }

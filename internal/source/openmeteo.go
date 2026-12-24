@@ -98,6 +98,10 @@ func (c *Client) openmeteoModel(ctx context.Context, lat, lon float64, name stri
 
 	// сегодняшние дневные значения
 	today := nowN.Format(dayLayout)
+	loc := forecastLocation(r.Timezone, r.UTCOffsetSeconds)
+	if dayStart, err := time.ParseInLocation(time.DateOnly, today, loc); err == nil {
+		w.DayEndsAt = dayStart.AddDate(0, 0, 1)
+	}
 	w.Exposure = r.Hourly.day(today)
 	for i, d := range r.Daily.Time {
 		if d == today {

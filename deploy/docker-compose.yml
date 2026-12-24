@@ -43,10 +43,11 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/healthz || exit 1"]
-      interval: 15s
+      interval: 60s
       timeout: 5s
-      retries: 10
+      retries: 3
       start_period: 20s
+      start_interval: 5s
 
   admin:
     build: personal_status_predictor_admin

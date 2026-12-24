@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 )
@@ -22,10 +23,10 @@ func NewClient(timeout time.Duration) *Client {
 }
 
 // doGet — GET с контекстом и опциональными заголовками, возвращает тело.
-func doGet(ctx context.Context, hc *http.Client, url string, hdr map[string]string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func doGet(ctx context.Context, hc *http.Client, endpoint string, hdr map[string]string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
+		return nil, fmt.Errorf("invalid source URL")
 	}
 	req.Header.Set("User-Agent", "personal-status-predictor/1.0")
 	for k, v := range hdr {
@@ -33,12 +34,15 @@ func doGet(ctx context.Context, hc *http.Client, url string, hdr map[string]stri
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("request %s: %w", url, err)
+		if requestErr, ok := err.(*url.Error); ok {
+			err = requestErr.Err
+		}
+		return nil, fmt.Errorf("request to %s: %w", req.URL.Host, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("%s: status %d: %s", url, resp.StatusCode, string(body))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("%s: status %d", req.URL.Host, resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 }
@@ -55,7 +59,7 @@ func getJSONHdr(ctx context.Context, hc *http.Client, url string, hdr map[string
 		return err
 	}
 	if err := json.Unmarshal(body, dst); err != nil {
-		return fmt.Errorf("decode %s: %w", url, err)
+		return fmt.Errorf("decode source JSON: %w", err)
 	}
 	return nil
 }

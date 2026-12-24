@@ -32,6 +32,7 @@ type runtimeSource interface {
 type pointSource[V any] struct {
 	n     string
 	cache *cache.TTL[V]
+	valid func(V) bool
 	fetch func(ctx context.Context, c *Client, lat, lon float64) (V, error)
 	apply func(m *model.Conditions, v V)
 }
@@ -49,15 +50,19 @@ func newPointSource[V any](
 func (p *pointSource[V]) name() string { return p.n }
 
 func (p *pointSource[V]) run(ctx context.Context, a *Aggregator, lat, lon float64) (func(*model.Conditions), error) {
-	v, err := p.cache.GetOrFetch(ctx, a.gridKey(lat, lon), func(ctx context.Context) (V, error) {
-		val, ferr := p.fetch(ctx, a.client, lat, lon)
-		metrics.ObserveSource(p.n, ferr)
-		return val, ferr
-	})
+	v, err := p.load(ctx, a, lat, lon)
 	if err != nil {
 		return nil, err
 	}
 	return func(m *model.Conditions) { p.apply(m, v) }, nil
+}
+
+func (p *pointSource[V]) load(ctx context.Context, a *Aggregator, lat, lon float64) (V, error) {
+	return p.cache.GetOrRefresh(ctx, a.gridKey(lat, lon), p.valid, func(ctx context.Context, _ V) (V, error) {
+		val, ferr := p.fetch(ctx, a.client, lat, lon)
+		metrics.ObserveSource(p.n, ferr)
+		return val, ferr
+	})
 }
 
 func (p *pointSource[V]) warm(context.Context, *Aggregator) {}
@@ -67,10 +72,12 @@ func (p *pointSource[V]) warm(context.Context, *Aggregator) {}
 // а применение получает lat/lon — например, для фильтрации землетрясений
 // вокруг конкретной точки.
 type globalSource[V any] struct {
-	n     string
-	cache *cache.TTL[V]
-	fetch func(ctx context.Context, c *Client, lat, lon float64) (V, error)
-	apply func(m *model.Conditions, v V, lat, lon float64)
+	n             string
+	cache         *cache.TTL[V]
+	fetch         func(ctx context.Context, c *Client, lat, lon float64) (V, error)
+	apply         func(m *model.Conditions, v V, lat, lon float64)
+	valid         func(V) bool
+	allowFallback func(V) bool
 }
 
 // newGlobalSource — обёртка fetch+apply в источник с глобальным кэшем.
@@ -86,11 +93,17 @@ func newGlobalSource[V any](
 func (g *globalSource[V]) name() string { return g.n }
 
 func (g *globalSource[V]) load(ctx context.Context, a *Aggregator, lat, lon float64) (V, error) {
-	return g.cache.GetOrFetch(ctx, g.n, func(ctx context.Context) (V, error) {
+	v, err := g.cache.GetOrRefresh(ctx, g.n, g.valid, func(ctx context.Context, _ V) (V, error) {
 		val, ferr := g.fetch(ctx, a.client, lat, lon)
 		metrics.ObserveSource(g.n, ferr)
 		return val, ferr
 	})
+	if err != nil && ctx.Err() == nil && g.allowFallback != nil {
+		if previous := g.cache.LastValue(g.n); g.allowFallback(previous) {
+			return previous, nil
+		}
+	}
+	return v, err
 }
 
 func (g *globalSource[V]) run(ctx context.Context, a *Aggregator, lat, lon float64) (func(*model.Conditions), error) {
@@ -102,7 +115,5 @@ func (g *globalSource[V]) run(ctx context.Context, a *Aggregator, lat, lon float
 }
 
 func (g *globalSource[V]) warm(ctx context.Context, a *Aggregator) {
-	_, _ = g.cache.GetOrFetch(ctx, g.n, func(ctx context.Context) (V, error) {
-		return g.fetch(ctx, a.client, 0, 0)
-	})
+	_, _ = g.load(ctx, a, 0, 0)
 }

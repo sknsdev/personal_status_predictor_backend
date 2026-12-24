@@ -178,11 +178,7 @@ func (w *forecastWeek) entry(date string) forecastEntry {
 }
 
 func (a *Aggregator) persistKp(ctx context.Context, f *model.ForecastDay) {
-	kp, err := a.kpCache.GetOrFetch(ctx, "kp", func(ctx context.Context) (*model.KpIndex, error) {
-		k, err := a.client.FetchKp(ctx)
-		metrics.ObserveSource("kp", err)
-		return k, err
-	})
+	kp, err := a.currentKp(ctx)
 	if err == nil && kp != nil {
 		f.KpAssumed = kp.Kp
 	}

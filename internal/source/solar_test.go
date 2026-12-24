@@ -2,6 +2,7 @@ package source
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -10,6 +11,25 @@ import (
 	"testing"
 	"time"
 )
+
+func TestFluxUsesSecondaryForMissingPrimarySamples(t *testing.T) {
+	c := NewClient(time.Second)
+	var requested []string
+	c.http.Transport = weatherTransport(func(r *http.Request) (*http.Response, error) {
+		requested = append(requested, r.URL.Path)
+		body := "[]"
+		if strings.Contains(r.URL.Path, "/secondary/") {
+			body = fmt.Sprintf(`[{"time_tag":%q,"energy":"0.1-0.8nm","flux":0.001}]`,
+				time.Now().UTC().Add(-time.Minute).Format(time.RFC3339))
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	flux, err := c.fetchFlux(t.Context(), "xrays-1-day", "0.1-0.8nm")
+	if err != nil || flux == nil || flux.Flux != 0.001 || len(requested) != 2 ||
+		!strings.Contains(requested[0], "/primary/") || !strings.Contains(requested[1], "/secondary/") {
+		t.Fatal(flux, err, requested)
+	}
+}
 
 func TestSolarFlux(t *testing.T) {
 	now := time.Now().UTC()

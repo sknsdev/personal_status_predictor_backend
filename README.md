@@ -140,9 +140,9 @@ docker compose up -d --build
 | `PSP_HTTP_ADDR` | `:8080` | адрес HTTP-сервера |
 | `PSP_DB_URL` | `postgres://psp:psp@localhost:5432/psp?sslmode=disable` | строка подключения PostgreSQL |
 | `PSP_HTTP_TIMEOUT` | `15s` | таймаут запросов к внешним источникам |
-| `PSP_WEATHER_TTL` | `10m` | TTL кэша погоды на узел сетки |
+| `PSP_WEATHER_TTL` | `25m` | TTL кэша погоды на узел сетки |
 | `PSP_AQ_TTL` | `30m` | TTL кэша качества воздуха |
-| `PSP_GLOBAL_TTL` | `15m` | TTL глобальных кэшей (ИПГ/Kp/USGS) |
+| `PSP_GLOBAL_TTL` | `25m` | TTL глобальных кэшей (ИПГ/Kp/USGS) |
 | `PSP_GRID_STEP` | `0.05` | шаг сетки кэша координат (~5.5 км) |
 | `PSP_SNAPSHOT_INTERVAL` | `15m` | минимальный интервал записи снимков в историю |
 | `PSP_SEISMIC_RADIUS_KM` | `1000` | радиус поиска землетрясений |

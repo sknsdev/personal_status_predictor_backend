@@ -55,6 +55,15 @@ var (
 		[]string{"cache", "result"},
 	)
 
+	CacheBackoff = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: "psp",
+			Name:      "cache_backoff_total",
+			Help:      "Refreshes suppressed while a source is in retry backoff",
+		},
+		[]string{"cache"},
+	)
+
 	// SnapshotPass — длительность последнего прохода снапшотера.
 	SnapshotPass = prometheus.NewGauge(
 		prometheus.GaugeOpts{
@@ -87,7 +96,7 @@ var (
 func init() {
 	prometheus.MustRegister(
 		Requests, Duration, SourceFetches,
-		CacheLookups, SnapshotPass, SnapshotUsers, DigestSent,
+		CacheLookups, CacheBackoff, SnapshotPass, SnapshotUsers, DigestSent,
 	)
 }
 
@@ -100,7 +109,7 @@ func ObserveSource(source string, err error) {
 	SourceFetches.WithLabelValues(source, result).Inc()
 }
 
-// ObserveCache — учёт одного поиска в кэше.
+// ObserveCache counts new refreshes and successful reuse of cached or shared results.
 func ObserveCache(name string, hit bool) {
 	result := "miss"
 	if hit {
@@ -108,6 +117,8 @@ func ObserveCache(name string, hit bool) {
 	}
 	CacheLookups.WithLabelValues(name, result).Inc()
 }
+
+func ObserveCacheBackoff(name string) { CacheBackoff.WithLabelValues(name).Inc() }
 
 // ObserveRequest — учёт HTTP-запроса.
 func ObserveRequest(route, method string, code int, d time.Duration) {

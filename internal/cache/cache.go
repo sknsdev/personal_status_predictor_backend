@@ -22,8 +22,10 @@ type TTL[V any] struct {
 }
 
 type entry[V any] struct {
-	val V
-	exp time.Time
+	val     V
+	exp     time.Time
+	err     error
+	retryAt time.Time
 }
 
 func New[V any](ttl time.Duration) *TTL[V] {
@@ -35,6 +37,13 @@ func Named[V any](name string, ttl time.Duration) *TTL[V] {
 	c := New[V](ttl)
 	c.name = name
 	return c
+}
+
+// LastValue returns the last successfully cached value, regardless of expiry.
+func (c *TTL[V]) LastValue(key string) V {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.items[key].val
 }
 
 func (c *TTL[V]) GetOrFetch(ctx context.Context, key string, fetch func(context.Context) (V, error)) (V, error) {
@@ -50,21 +59,22 @@ func (c *TTL[V]) GetOrRefresh(ctx context.Context, key string, valid func(V) boo
 	fresh := func(e entry[V], ok bool) bool {
 		return ok && time.Now().Before(e.exp) && (valid == nil || valid(e.val))
 	}
+	report := func(hit bool) {
+		if c.name != "" {
+			metrics.ObserveCache(c.name, hit)
+		}
+	}
 
 	// быстрый путь без блокировки на запись
 	c.mu.RLock()
 	e, ok := c.items[key]
 	c.mu.RUnlock()
 	if fresh(e, ok) {
-		if c.name != "" {
-			metrics.ObserveCache(c.name, true)
-		}
+		report(true)
 		return e.val, nil
 	}
-	if c.name != "" {
-		metrics.ObserveCache(c.name, false)
-	}
 
+	fetched := false
 	v, err, _ := c.sf.Do(key, func() (any, error) {
 		// double-check: пока мы ждали flight, другой горутин мог уже записать значение
 		c.mu.RLock()
@@ -73,9 +83,24 @@ func (c *TTL[V]) GetOrRefresh(ctx context.Context, key string, valid func(V) boo
 		if fresh(e, ok) {
 			return e.val, nil
 		}
+		if time.Now().Before(e.retryAt) {
+			if c.name != "" {
+				metrics.ObserveCacheBackoff(c.name)
+			}
+			return zero, e.err
+		}
 
+		fetched = true
+		report(false)
 		val, err := refresh(ctx, e.val)
 		if err != nil {
+			if c.name != "" && c.ttl > 0 && ctx.Err() == nil {
+				e.err = err
+				e.retryAt = time.Now().Add(min(c.ttl, time.Minute))
+				c.mu.Lock()
+				c.items[key] = e
+				c.mu.Unlock()
+			}
 			return zero, err
 		}
 		c.mu.Lock()
@@ -85,6 +110,9 @@ func (c *TTL[V]) GetOrRefresh(ctx context.Context, key string, valid func(V) boo
 	})
 	if err != nil {
 		return zero, err
+	}
+	if !fetched {
+		report(true)
 	}
 	return v.(V), nil
 }

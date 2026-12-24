@@ -35,6 +35,7 @@ type User struct {
 
 // Weather — текущая погода (Open-Meteo).
 type Weather struct {
+	DayEndsAt       time.Time `json:"-"`
 	WeatherModel    string    `json:"weather_model,omitempty"`
 	Exposure        *Exposure `json:"exposure,omitempty"`
 	Timezone        string    `json:"timezone"`

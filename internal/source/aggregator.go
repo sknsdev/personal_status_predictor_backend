@@ -75,6 +75,9 @@ func NewAggregator(cfg config.Config) *Aggregator {
 			}
 		},
 	)
+	a.weather.valid = func(w *model.Weather) bool {
+		return w != nil && time.Now().Before(w.DayEndsAt)
+	}
 
 	a.sources = []runtimeSource{
 		a.weather,
@@ -179,9 +182,7 @@ func (a *Aggregator) Conditions(ctx context.Context, lat, lon float64) *model.Co
 // Сетка кэша делает повторные вызовы дешёвыми; при недоступности
 // источника возвращается "UTC".
 func (a *Aggregator) TimezoneAt(ctx context.Context, lat, lon float64) string {
-	w, err := a.weather.cache.GetOrFetch(ctx, a.gridKey(lat, lon), func(ctx context.Context) (*model.Weather, error) {
-		return a.weather.fetch(ctx, a.client, lat, lon)
-	})
+	w, err := a.weather.load(ctx, a, lat, lon)
 	if err != nil || w == nil || w.Timezone == "" {
 		return "UTC"
 	}
@@ -198,10 +199,7 @@ func (a *Aggregator) climateFor(ctx context.Context, lat, lon float64, month tim
 	v, err := a.climate.cache.GetOrFetch(ctx, a.climateKey(lat, lon, month), func(ctx context.Context) (*model.ClimateNormals, error) {
 		val, ferr := a.client.FetchClimateNormals(ctx, lat, lon, a.climate.years, month)
 		metrics.ObserveSource("climate", ferr)
-		if ferr != nil {
-			return nil, nil
-		}
-		return val, nil
+		return val, ferr
 	})
 	if err != nil {
 		return nil

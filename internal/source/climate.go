@@ -94,8 +94,7 @@ func (c *Client) FetchClimateNormals(ctx context.Context, lat, lon float64, year
 
 // climateSource — источник сезонных норм: кэш по ячейке сетки и месяцу.
 // Отказ архива НЕ портит ответ: норма просто отсутствует, и индекс дня
-// считается по абсолютным порогам (как раньше). Чтобы один упавший запрос
-// не повторялся на каждом вызове, ошибка кэшируется как nil на весь TTL.
+// считается по абсолютным порогам. Кэш откладывает повтор после сбоя.
 type climateSource struct {
 	cache *cache.TTL[*model.ClimateNormals]
 	years int

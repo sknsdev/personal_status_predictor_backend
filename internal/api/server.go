@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"psp/internal/cache"
 	"psp/internal/config"
 	"psp/internal/i18n"
 	"psp/internal/metrics"
@@ -23,6 +25,7 @@ type Server struct {
 	store        *store.Store
 	agg          *source.Aggregator
 	cfg          config.Config
+	dbHealth     *cache.TTL[bool]
 	// auth — то же хранилище, что store, но через узкий интерфейс: auth-хендлеры
 	// тестируются без PostgreSQL. oauth — настроенные провайдеры (из cfg).
 	auth  authStore
@@ -41,7 +44,7 @@ type Server struct {
 }
 
 func New(st *store.Store, agg *source.Aggregator, cfg config.Config) *Server {
-	return &Server{store: st, agg: agg, cfg: cfg, auth: st, oauth: newOAuthService(cfg)}
+	return &Server{store: st, agg: agg, cfg: cfg, auth: st, oauth: newOAuthService(cfg), dbHealth: cache.New[bool](5 * time.Second)}
 }
 
 // Routes собирает роутер (Go 1.22+ pattern mux) + middleware.
@@ -137,6 +140,9 @@ func logMW(next http.Handler) http.Handler {
 		next.ServeHTTP(sw, r)
 		d := time.Since(start)
 		metrics.ObserveRequest(routeLabel(r.URL.Path), r.Method, sw.status, d)
+		if r.URL.Path == "/healthz" && sw.status == http.StatusOK {
+			return
+		}
 		log.Printf("%s %s -> %d (%s)", r.Method, r.URL.RequestURI(), sw.status, d.Round(time.Millisecond))
 	})
 }
@@ -157,7 +163,13 @@ func recoverMW(next http.Handler) http.Handler {
 
 // health — liveness-проба: БД доступна. К внешним источникам не обращается.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	if err := s.store.Ping(r.Context()); err != nil {
+	w.Header().Set("Cache-Control", "no-store")
+	healthy, _ := s.dbHealth.GetOrFetch(r.Context(), "postgres", func(ctx context.Context) (bool, error) {
+		probe, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		return s.store.Ping(probe) == nil, nil
+	})
+	if !healthy {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "degraded", "db": "unreachable"})
 		return
 	}
