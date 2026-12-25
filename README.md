@@ -343,6 +343,8 @@ curl -X POST http://127.0.0.1:8080/api/v1/users \
   "location": {"latitude": 55.7558, "longitude": 37.6173, "timezone": "Europe/Moscow"},
   "day_index": {
     "score": 79.7,
+    "coverage": 85,
+    "data_quality": {"status": "partial", "missing": ["stability"]},
     "factors": [
       {"name": "pressure_trend", "delta": -4.4},
       {"name": "air_quality", "delta": -9.8},
@@ -379,6 +381,18 @@ curl -X POST http://127.0.0.1:8080/api/v1/users \
 `0 extreme`, `20 very_poor`, `30 poor`, `40 adverse`, `50 fair`, `60 normal`,
 `70 good`, `80 very_good`, `90 excellent`.
 Пороги и веса являются проверяемыми гипотезами. Индекс не даёт медицинской оценки.
+
+### `GET /api/v1/planning-windows?lat=..&lon=..` (или `?user_id=..`)
+До трёх ближайших 2–4-часовых окон для прогулки или проветривания на 24–48
+часов в дневное время 07:00–22:00 по местной таймзоне. Окна строятся по
+почасовым рядам выбранной погодной модели и содержат `start`, `end`, `hours`,
+`score` 0–100, `reasons`/`cautions` (коды вроде `comfortable_temperature`,
+`calm_wind`, `dry`, `rain_likely`, `windy`), `missing` и `metrics`
+(ощущаемая температура, ветер/порывы, вероятность и сумма осадков, УФ).
+Конверт содержит `generated_at`, `timezone`, `source` и `data_quality`
+(`complete|partial|limited` + `missing`): отсутствующие почасовые поля не
+считаются нулём. Тот же объект приходит в поле `planning_windows` ответа
+`/users/{id}/forecast`.
 
 ### `POST /api/v1/users/{id}/ratings`
 Самооценка физического самочувствия 0–100. Хранится одна редактируемая запись на
@@ -674,7 +688,7 @@ Best Match может использовать одну из этих модел
 | Землетрясения | [USGS](https://earthquake.usgs.gov/) | не нужен |
 | Пожары (VIIRS N20 + SNPP, дедуп, FRP) | [NASA FIRMS](https://firms.modaps.eosdis.nasa.gov/) | `PSP_FIRMS_KEY` (бесплатный MAP_KEY) |
 | Замеры AQ с реальных станций | [OpenAQ v3](https://openaq.org/) | `PSP_OPENAQ_KEY` (бесплатный) |
-| Официальные предупреждения | [CAP-лента Росгидромета / Meteoinfo](https://meteoinfo.ru/hmc-output/cap/cap-feed/ru/atom.xml) | не нужен |
+| Официальные предупреждения (`official_alerts`) | [CAP-лента Росгидромета / Meteoinfo](https://meteoinfo.ru/hmc-output/cap/cap-feed/ru/atom.xml) | не нужен |
 
 Базовые источники (погода, AQ-модель, климат, космическая погода, сейсмика)
 бесплатны и работают без API-ключей. Пожары и станционный AQ — опциональные:

@@ -33,7 +33,7 @@ var symptoms = map[string]label{
 	"blood_pressure_changes": {"перепады давления", "blood pressure changes"},
 	"irritability":           {"раздражительность", "irritability"},
 	"joint_pain":             {"боль в суставах", "joint pain"},
-	"brain_fog":             {"туманное сознание", "brain fog"},
+	"brain_fog":              {"туманное сознание", "brain fog"},
 }
 var circumstances = map[string]label{
 	"poor_sleep":        {"плохой сон", "poor sleep"},
