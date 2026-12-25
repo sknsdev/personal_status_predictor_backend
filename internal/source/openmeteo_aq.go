@@ -62,6 +62,8 @@ func (c *Client) FetchAirQuality(ctx context.Context, lat, lon float64) (*model.
 		"birch":   sample(r.Hourly.BirchPollen, idx),
 		"grass":   sample(r.Hourly.GrassPollen, idx),
 		"ragweed": sample(r.Hourly.RagweedPollen, idx),
+		"mugwort": sample(r.Hourly.MugwortPollen, idx),
+		"olive":   sample(r.Hourly.OlivePollen, idx),
 	}
 	for k, v := range pollen {
 		if v == 0 {

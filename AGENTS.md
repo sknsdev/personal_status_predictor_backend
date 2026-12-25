@@ -137,7 +137,7 @@ PSP_CROSSCHECK=1       go test -count=1 -v ./internal/astro -run TestCrossCheckP
 - Кэш `cache.TTL[V]`: singleflight на ключ, `GetOrRefresh(key, valid, refresh)`, при ошибке сохраняет прошлое значение и ставит negative backoff `min(ttl, 1m)` (повторный вызов в это окно возвращает ошибку), `LastValue` — только для явного fallback (`noaa_scales`). `valid(V)` инвалидирует раньше TTL (погода до местной полуночи, GOES 30 мин, NOAA scales 1 ч). Эвикции/лимита размера нет; всё в памяти процесса.
 - Источники (имя = ключ в `Errors`, имя кэша и метрика):
   - `weather` (Open-Meteo `v1/forecast`, point, `PSP_WEATHER_TTL` 25m; fallback моделей `best_match → ecmwf_ifs → icon_global`);
-  - `air_quality` (Open-Meteo Air Quality/CAMS; point, `PSP_AQ_TTL` 30m; текущие + `AirMeans`/`PollenPeaks` за день);
+  - `air_quality` (Open-Meteo Air Quality/CAMS; point, `PSP_AQ_TTL` 30m; текущие + `AirMeans`/`PollenPeaks` за день; виды пыльцы `alder/birch/grass/ragweed/mugwort/olive`, нулевой/отсутствующий вид не выдумывается);
   - `station_aq` (OpenAQ v3, только с `PSP_OPENAQ_KEY`; ближайшая живая станция ≤48 ч в радиусе; без станций — `(nil,nil)`, не ошибка);
   - `fires` (NASA FIRMS VIIRS N20 + SNPP, только с `PSP_FIRMS_KEY`; CSV, дедуп, `Fire` с расстоянием/FRP/координатами; падение любого спутника валит источник);
   - `seismic` (USGS M4.5+ all_day, global, фильтр радиуса/лимит);

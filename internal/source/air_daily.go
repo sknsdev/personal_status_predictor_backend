@@ -1,7 +1,7 @@
 package source
 
 const airQuery = "&hourly=pm10,pm2_5,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone,dust,european_aqi," +
-	"alder_pollen,birch_pollen,grass_pollen,ragweed_pollen"
+	"alder_pollen,birch_pollen,grass_pollen,ragweed_pollen,mugwort_pollen,olive_pollen"
 
 // HourlyAir объединяет общие поля текущих условий, прогноза и архива.
 type HourlyAir struct {
@@ -18,6 +18,8 @@ type HourlyAir struct {
 	BirchPollen   []*float64 `json:"birch_pollen"`
 	GrassPollen   []*float64 `json:"grass_pollen"`
 	RagweedPollen []*float64 `json:"ragweed_pollen"`
+	MugwortPollen []*float64 `json:"mugwort_pollen"`
+	OlivePollen   []*float64 `json:"olive_pollen"`
 }
 
 // У каждого ряда свой знаменатель. Ноль — измерение, null — пропуск.
@@ -51,7 +53,8 @@ func (h *HourlyAir) days() (map[string]DayAQ, []string) {
 			name   string
 			values []*float64
 		}{
-			{"alder", h.AlderPollen}, {"birch", h.BirchPollen}, {"grass", h.GrassPollen}, {"ragweed", h.RagweedPollen},
+			{"alder", h.AlderPollen}, {"birch", h.BirchPollen}, {"grass", h.GrassPollen},
+			{"ragweed", h.RagweedPollen}, {"mugwort", h.MugwortPollen}, {"olive", h.OlivePollen},
 		} {
 			if !present(species.values, i) {
 				continue

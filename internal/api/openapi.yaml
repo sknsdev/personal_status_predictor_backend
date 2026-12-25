@@ -2038,7 +2038,7 @@ components:
         dust: { type: number }
         pollen:
           type: object
-          description: "Только ненулевые: alder/birch/grass/ragweed (зёрна/м³)"
+          description: "Только ненулевые: alder/birch/grass/ragweed/mugwort/olive (зёрна/м³)"
           additionalProperties: { type: number }
 
     StationAQ:
