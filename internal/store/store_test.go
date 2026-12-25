@@ -10,22 +10,22 @@ import (
 
 func TestMigrateDoesNotReplayAppliedFilesIntegration(t *testing.T) {
 	st, ctx := isolatedRollupStore(t)
-	user, err := st.CreateUser(ctx, "migration journal", 0, 0, "UTC", "en", nil, "")
-	if err != nil {
+	var applied int
+	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM psp_schema_migrations`).Scan(&applied); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.pool.Exec(ctx, `INSERT INTO ratings (user_id, value, rated_on) VALUES ($1, 50, current_date)`, user.ID); err != nil {
-		t.Fatal(err)
+	if applied < 10 {
+		t.Fatalf("journal has %d migrations", applied)
 	}
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var missingTarget bool
-	if err := st.pool.QueryRow(ctx, `SELECT rated_for IS NULL FROM ratings WHERE user_id = $1`, user.ID).Scan(&missingTarget); err != nil {
+	var after int
+	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM psp_schema_migrations`).Scan(&after); err != nil {
 		t.Fatal(err)
 	}
-	if !missingTarget {
-		t.Fatal("applied migration 006 ran a second time")
+	if after != applied {
+		t.Fatalf("re-migrate applied %d extra files", after-applied)
 	}
 }
 

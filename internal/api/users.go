@@ -90,7 +90,7 @@ func (s *Server) resetToken(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "invalid_id")
 		return
 	}
-	if _, ok := s.authUser(w, r, id); !ok {
+	if _, ok := s.authPrimaryUser(w, r, id); !ok {
 		return
 	}
 	token, err := s.store.ResetToken(r.Context(), id)

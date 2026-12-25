@@ -78,6 +78,11 @@ func TestSensitivityRoutesAndPrediction(t *testing.T) {
 	if r := s.applySensitivity(t.Context(), u, f, samples, &p); r.Applied || r.Reason != "uncertain_forecast" {
 		t.Fatal(r)
 	}
+	f.DayIndex.Coverage = 100
+	p = wellbeing.Prediction{Value: 60, Method: "index_shift", Confidence: "very_low"}
+	if r := s.applySensitivityWithContext(t.Context(), u, f, samples, &p, true); r.Applied || r.Reason != "uncertain_forecast" || p.Confidence != "very_low" {
+		t.Fatalf("stale forecast must not be replaced by personal model: %+v %+v", r, p)
+	}
 	s.featureCache.invalidate(u.ID)
 	if s.featureCache.entries[u.ID] != nil {
 		t.Fatal("stale history")

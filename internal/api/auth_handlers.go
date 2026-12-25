@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -294,7 +295,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "invalid_id")
 		return
 	}
-	u, ok := s.authUser(w, r, id)
+	u, ok := s.authPrimaryUser(w, r, id)
 	if !ok {
 		return
 	}
@@ -346,7 +347,7 @@ func (s *Server) unlinkOAuth(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "invalid_id")
 		return
 	}
-	u, ok := s.authUser(w, r, id)
+	u, ok := s.authPrimaryUser(w, r, id)
 	if !ok {
 		return
 	}
@@ -424,6 +425,10 @@ func (s *Server) oauthStart(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.failLocale(w, r, locale, http.StatusInternalServerError, "internal")
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(token), []byte(u.ApiToken)) != 1 {
+			s.failLocale(w, r, locale, http.StatusForbidden, "forbidden")
 			return
 		}
 		id := u.ID

@@ -44,6 +44,7 @@ type coreVals struct {
 // может ограничить общий балл. Ограничение записываем отдельной дельтой.
 func coreIndex(v coreVals) *model.DayIndex {
 	out := &model.DayIndex{Factors: []model.IndexFactor{}, Components: map[string]float64{}}
+	quality := &model.IndexDataQuality{Missing: []string{}}
 	total := 1000
 	var remaining int
 	pen := func(name string, points float64) {
@@ -60,6 +61,7 @@ func coreIndex(v coreVals) *model.DayIndex {
 	}
 	group := func(name string, weight int, known bool, score func()) {
 		if !known {
+			quality.Missing = append(quality.Missing, name)
 			return
 		}
 		remaining = weight * 10
@@ -154,6 +156,15 @@ func coreIndex(v coreVals) *model.DayIndex {
 	}
 	out.Score = float64(total) / 10
 	out.Band = []string{"extreme", "extreme", "very_poor", "poor", "adverse", "fair", "normal", "good", "very_good", "excellent", "excellent"}[total/100]
+	switch {
+	case len(quality.Missing) == 0:
+		quality.Status = "complete"
+	case out.Coverage < 50:
+		quality.Status = "limited"
+	default:
+		quality.Status = "partial"
+	}
+	out.DataQuality = quality
 	return out
 }
 

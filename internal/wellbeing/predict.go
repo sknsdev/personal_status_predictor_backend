@@ -189,11 +189,12 @@ func SamplesBefore(samples []TrainSample, date string) []TrainSample {
 
 // Prediction — предсказанное самочувствие на завтра.
 type Prediction struct {
-	Value      float64 `json:"value"` // 0-100
-	Confidence string  `json:"confidence"`
-	Method     string  `json:"method"`
-	RangeLow   float64 `json:"range_low"`
-	RangeHigh  float64 `json:"range_high"`
+	Value             float64  `json:"value"` // 0-100
+	Confidence        string   `json:"confidence"`
+	ConfidenceReasons []string `json:"confidence_reasons,omitempty"`
+	Method            string   `json:"method"`
+	RangeLow          float64  `json:"range_low"`
+	RangeHigh         float64  `json:"range_high"`
 }
 
 // ModelInfo — как получено предсказание (для прозрачности ответа).

@@ -78,7 +78,7 @@ func TestDiaryIntegration(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 	ratings, err := st.ListRatings(ctx, u.ID, 10)
-	if err != nil || len(ratings) != 1 || ratings[0].Value != 55 {
+	if err != nil || len(ratings) != 2 || ratings[0].RatedFor != today || ratings[0].Value != 55 || ratings[1].RatedFor != yesterday || ratings[1].Value != 43 {
 		t.Fatal(ratings, err)
 	}
 }

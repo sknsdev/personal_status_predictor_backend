@@ -147,7 +147,7 @@ func (s *Server) forecast(w http.ResponseWriter, r *http.Request) {
 		s.failUser(w, r, u, http.StatusBadRequest, "location_required")
 		return
 	}
-	resp, err := s.forecastCore(r.Context(), u)
+	resp, err := s.forecastCoreWithRecord(r.Context(), u, true)
 	if err != nil {
 		if errors.Is(err, errForecastSource) {
 			s.failUser(w, r, u, http.StatusBadGateway, "forecast_failed")
@@ -162,6 +162,10 @@ func (s *Server) forecast(w http.ResponseWriter, r *http.Request) {
 // forecastCore — сборка ответа прогноза (общее для пользовательского
 // и админского маршрутов): обучающие пары → ridge → предсказание.
 func (s *Server) forecastCore(ctx context.Context, u *model.User) (map[string]any, error) {
+	return s.forecastCoreWithRecord(ctx, u, true)
+}
+
+func (s *Server) forecastCoreWithRecord(ctx context.Context, u *model.User, record bool) (map[string]any, error) {
 	// обучающие пары: оценки + снимки за соответствующие местные даты
 	raw, err := s.store.TrainingSamples(ctx, u.ID)
 	if err != nil {
@@ -196,24 +200,51 @@ func (s *Server) forecastCore(ctx context.Context, u *model.User) (map[string]an
 	pred, info := wellbeing.Predict(samples, wellbeing.FeaturesFromForecast(f), tomorrowIndex)
 
 	info.Replay = wellbeing.Replay(samples)
-	if week[0].Stale || f.DayIndex.Coverage < 80 || (f.ModelSpread != nil && *f.ModelSpread >= 10) {
+	reasons := make([]string, 0, 3)
+	if week[0].Stale {
+		reasons = append(reasons, "stale_forecast")
+	}
+	if f.DayIndex.Coverage < 80 {
+		reasons = append(reasons, "low_coverage")
+	}
+	if f.ModelSpread != nil && *f.ModelSpread >= 10 {
+		reasons = append(reasons, "model_spread")
+	}
+	uncertain := len(reasons) > 0
+	if uncertain {
+		pred.ConfidenceReasons = append(pred.ConfidenceReasons, reasons...)
+	}
+	personalPrediction := s.applySensitivityWithContext(ctx, u, f, samples, &pred, uncertain)
+	if personalPrediction.Applied && !uncertain {
+		pred.ConfidenceReasons = append(pred.ConfidenceReasons, "personal_model")
+	}
+	// The uncertainty cap must be applied after personal model selection:
+	// sensitivity_regression must not raise confidence on a stale or partial forecast.
+	if uncertain {
 		pred.Confidence = "very_low"
 	}
-	personalPrediction := s.applySensitivity(ctx, u, f, samples, &pred)
+	now := time.Now().UTC()
+	personalBlock := s.forecastPersonal(ctx, u, f, tomorrowIndex)
+	if record {
+		s.recordForecast(ctx, u, f, week, pred, personalPrediction, personalBlock, now)
+	}
 	resp := map[string]any{
 		"personal_prediction": personalPrediction,
 		"user_id":             u.ID,
-		"generated_at":        time.Now().UTC(),
+		"generated_at":        now,
 		"prediction":          pred,
 		"model":               info,
 		"tomorrow":            f,
 		"week":                week,
 	}
+	if replay := s.issuedForecastReplay(ctx, u); replay != nil {
+		resp["issued_replay"] = replay
+	}
 
 	// персональный прогноз на завтра: личная ML-поправка
 	// к нормам (те же модели, что и в live personal-блоке).
-	if p := s.forecastPersonal(ctx, u, f, tomorrowIndex); p != nil {
-		resp["personal"] = p
+	if personalBlock != nil {
+		resp["personal"] = personalBlock
 	}
 	return resp, nil
 }

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"embed"
 	"encoding/hex"
 	"errors"
@@ -196,18 +197,31 @@ func (s *Store) GetUser(ctx context.Context, id int64) (*model.User, error) {
 	return scanUser(row)
 }
 
-// GetUserByToken — аутентификация: пользователь по API-токену.
+// GetUserByToken — аутентификация по основному API-токену или по
+// ограниченному токену Telegram-сессии (его отзывает /telegram/unlink и
+// перевыпуск основного токена).
 func (s *Store) GetUserByToken(ctx context.Context, token string) (*model.User, error) {
+	sum := sha256.Sum256([]byte(token))
 	row := s.pool.QueryRow(ctx,
-		`SELECT `+userCols+` FROM users WHERE api_token = $1`, token)
+		`SELECT `+userCols+` FROM users
+		 WHERE api_token = $1
+		    OR id = (SELECT user_id FROM telegram_sessions WHERE token_hash = $2)`,
+		token, sum[:])
 	return scanUser(row)
 }
 
 // ResetToken — перевыпуск API-токена (старый мгновенно перестаёт работать).
 func (s *Store) ResetToken(ctx context.Context, id int64) (string, error) {
 	var token string
-	err := s.pool.QueryRow(ctx,
-		`UPDATE users SET api_token = $2, updated_at = now() WHERE id = $1 RETURNING api_token`,
+	err := s.pool.QueryRow(ctx, `
+		WITH rotated AS (
+			UPDATE users SET api_token = $2, updated_at = now() WHERE id = $1 RETURNING api_token
+		), cleared_codes AS (
+			DELETE FROM telegram_link_codes WHERE user_id = $1 AND EXISTS (SELECT 1 FROM rotated)
+		), revoked AS (
+			DELETE FROM telegram_sessions WHERE user_id = $1 AND EXISTS (SELECT 1 FROM rotated)
+		)
+		SELECT api_token FROM rotated`,
 		id, newToken()).Scan(&token)
 	return token, err
 }
@@ -380,18 +394,17 @@ func (s *Store) ObservationsRange(ctx context.Context, userID int64, from, to ti
 
 // ---- самооценки самочувствия ----
 
+const ratingCols = `id, user_id, value, note, rated_at, rated_on, rated_for, received_at, first_received_at`
+
 func scanRating(row pgx.Row) (*model.Rating, error) {
 	var rt model.Rating
-	var ratedOn time.Time
-	var ratedFor *time.Time
-	err := row.Scan(&rt.ID, &rt.UserID, &rt.Value, &rt.Note, &rt.RatedAt, &ratedOn, &ratedFor)
+	var ratedOn, ratedFor time.Time
+	err := row.Scan(&rt.ID, &rt.UserID, &rt.Value, &rt.Note, &rt.RatedAt, &ratedOn, &ratedFor, &rt.ReceivedAt, &rt.FirstReceivedAt)
 	if err != nil {
 		return nil, err
 	}
 	rt.RatedOn = ratedOn.Format("2006-01-02")
-	if ratedFor != nil {
-		rt.RatedFor = ratedFor.Format("2006-01-02")
-	}
+	rt.RatedFor = ratedFor.Format("2006-01-02")
 	return &rt, nil
 }
 
@@ -414,61 +427,91 @@ func dayInLocation(t time.Time, tz string) string {
 	return t.In(loadLocation(tz)).Format("2006-01-02")
 }
 
-// UpsertRating — оценка самочувствия за местный день: повторная за тот же
-// день подачи перезаписывает предыдущую (UNIQUE(user_id, rated_on) не меняется).
-// ratedFor — день, к КОТОРОМУ относится оценка (утренний бот оценивает
-// «за вчера», миграция 006 бэкфиллит его из rated_on); пусто — день rated_at.
-// Дни считаются в таймзоне пользователя.
+// UpsertRating — оценка самочувствия за целевой местный день: повторная за
+// тот же rated_for перезаписывает предыдущую запись и сохраняет ревизию.
+// ratedFor пуст — целевым считается местный день момента ratedAt.
 func (s *Store) UpsertRating(ctx context.Context, userID int64, value int, note string, ratedAt time.Time, ratedFor, tz string) (*model.Rating, error) {
 	return s.UpsertRatingWithDiary(ctx, userID, value, note, ratedAt, ratedFor, tz, nil)
 }
 
 // UpsertRatingWithDiary keeps consent and symptom data out of generic rating exports.
 func (s *Store) UpsertRatingWithDiary(ctx context.Context, userID int64, value int, note string, ratedAt time.Time, ratedFor, tz string, check *model.Checklist) (*model.Rating, error) {
+	return s.UpsertRatingWithDiaryRequest(ctx, userID, value, note, ratedAt, ratedFor, tz, "", check)
+}
+
+// UpsertRatingWithDiaryRequest stores a rating for its target local day and
+// makes retries with the same non-empty requestID idempotent. received_at is
+// server time; rated_at and rated_on keep the client's entry day.
+func (s *Store) UpsertRatingWithDiaryRequest(ctx context.Context, userID int64, value int, note string, ratedAt time.Time, ratedFor, tz, requestID string, check *model.Checklist) (*model.Rating, error) {
 	ratedOn := dayInLocation(ratedAt, tz)
 	if ratedFor == "" {
 		ratedFor = ratedOn
 	}
-	query := s.pool.QueryRow
-	var tx pgx.Tx
-	if check != nil {
-		var err error
-		tx, err = s.pool.Begin(ctx)
-		if err != nil {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	if requestID != "" {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+			fmt.Sprintf("%d|%s", userID, requestID)); err != nil {
 			return nil, err
 		}
-		defer tx.Rollback(ctx)
-		query = tx.QueryRow
+		var existingID int64
+		err := tx.QueryRow(ctx, `SELECT rating_id FROM rating_requests WHERE user_id = $1 AND request_id = $2`, userID, requestID).Scan(&existingID)
+		if err == nil {
+			rt, err := scanRating(tx.QueryRow(ctx, `SELECT `+ratingCols+` FROM ratings WHERE id = $1 AND user_id = $2`, existingID, userID))
+			if err != nil {
+				return nil, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return nil, err
+			}
+			return rt, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
 	}
-	row := query(ctx,
+
+	row := tx.QueryRow(ctx,
 		`INSERT INTO ratings (user_id, value, note, rated_at, rated_on, rated_for)
 		 VALUES ($1, $2, $3, $4, $5, $6)
-		 ON CONFLICT (user_id, rated_on)
+		 ON CONFLICT (user_id, rated_for)
 		 DO UPDATE SET value = EXCLUDED.value, note = EXCLUDED.note,
-		               rated_at = EXCLUDED.rated_at, rated_for = EXCLUDED.rated_for
-		 RETURNING id, user_id, value, note, rated_at, rated_on, rated_for`,
+		               rated_at = EXCLUDED.rated_at, rated_on = EXCLUDED.rated_on,
+		               received_at = now()
+		 RETURNING `+ratingCols,
 		userID, value, note, ratedAt, ratedOn, ratedFor)
 	rt, err := scanRating(row)
 	if err != nil {
 		return nil, err
 	}
+	if requestID != "" {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO rating_requests (user_id, request_id, rating_id) VALUES ($1, $2, $3)
+			ON CONFLICT (user_id, request_id) DO NOTHING`, userID, requestID, rt.ID); err != nil {
+			return nil, err
+		}
+	}
 	if check != nil {
 		if err := saveDiary(ctx, tx, userID, ratedFor, *check); err != nil {
 			return nil, err
 		}
-		if err := tx.Commit(ctx); err != nil {
-			return nil, err
-		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
 	}
 	return rt, nil
 }
 
-// ListRatings — оценки пользователя, свежие первыми.
+// ListRatings — оценки пользователя, сначала за более свежие целевые дни.
 func (s *Store) ListRatings(ctx context.Context, userID int64, limit int) ([]model.Rating, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, user_id, value, note, rated_at, rated_on, rated_for
+		`SELECT `+ratingCols+`
 		 FROM ratings WHERE user_id = $1
-		 ORDER BY rated_at DESC
+		 ORDER BY rated_for DESC, rated_at DESC, id DESC
 		 LIMIT $2`, userID, limit)
 	if err != nil {
 		return nil, err
@@ -476,17 +519,36 @@ func (s *Store) ListRatings(ctx context.Context, userID int64, limit int) ([]mod
 	defer rows.Close()
 	out := make([]model.Rating, 0, limit)
 	for rows.Next() {
-		var rt model.Rating
-		var ratedOn time.Time
-		var ratedFor *time.Time
-		if err := rows.Scan(&rt.ID, &rt.UserID, &rt.Value, &rt.Note, &rt.RatedAt, &ratedOn, &ratedFor); err != nil {
+		rt, err := scanRating(rows)
+		if err != nil {
 			return nil, err
 		}
-		rt.RatedOn = ratedOn.Format("2006-01-02")
-		if ratedFor != nil {
-			rt.RatedFor = ratedFor.Format("2006-01-02")
+		out = append(out, *rt)
+	}
+	return out, rows.Err()
+}
+
+// RatingRevisions returns archived versions of a user's rating, newest first.
+func (s *Store) RatingRevisions(ctx context.Context, userID, ratingID int64, limit int) ([]model.RatingRevision, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT rv.id, rv.rating_id, rv.value, rv.note, rv.rated_on, rv.rated_for, rv.rated_at, rv.received_at, rv.archived_at
+		FROM rating_revisions rv JOIN ratings r ON r.id = rv.rating_id
+		WHERE r.user_id = $1 AND rv.rating_id = $2
+		ORDER BY rv.received_at DESC, rv.id DESC LIMIT $3`, userID, ratingID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.RatingRevision, 0, 4)
+	for rows.Next() {
+		var rv model.RatingRevision
+		var ratedOn, ratedFor time.Time
+		if err := rows.Scan(&rv.ID, &rv.RatingID, &rv.Value, &rv.Note, &ratedOn, &ratedFor, &rv.RatedAt, &rv.ReceivedAt, &rv.ArchivedAt); err != nil {
+			return nil, err
 		}
-		out = append(out, rt)
+		rv.RatedOn = ratedOn.Format("2006-01-02")
+		rv.RatedFor = ratedFor.Format("2006-01-02")
+		out = append(out, rv)
 	}
 	return out, rows.Err()
 }
@@ -649,12 +711,9 @@ type TrainSample struct {
 // соединяется с последним снимком погоды за местную дату rated_for.
 func (s *Store) TrainingSamples(ctx context.Context, userID int64) ([]TrainSample, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT r.value, obs.payload, to_char(r.rated_for,'YYYY-MM-DD'), to_char(r.rated_on,'YYYY-MM-DD')
-         FROM (
-             SELECT DISTINCT ON (rated_for) user_id, value, rated_for, rated_on
-             FROM ratings WHERE user_id=$1 AND rated_for IS NOT NULL
-             ORDER BY rated_for, rated_at DESC, id DESC
-         ) r
+		`SELECT r.value, obs.payload, to_char(r.rated_for,'YYYY-MM-DD'),
+		        to_char((r.first_received_at AT TIME ZONE psp_observation_timezone(u.timezone))::date,'YYYY-MM-DD')
+         FROM ratings r
          JOIN users u ON u.id=r.user_id
          JOIN LATERAL (
              SELECT o.payload FROM observations o
@@ -664,6 +723,7 @@ func (s *Store) TrainingSamples(ctx context.Context, userID int64) ([]TrainSampl
                AND jsonb_typeof(o.payload->'weather')='object'
              ORDER BY o.observed_at DESC LIMIT 1
          ) obs ON true
+         WHERE r.user_id=$1 AND r.rated_for IS NOT NULL
          ORDER BY r.rated_for`, userID)
 	if err != nil {
 		return nil, err
@@ -684,20 +744,21 @@ func (s *Store) TrainingSamples(ctx context.Context, userID int64) ([]TrainSampl
 
 // ExportPair — строка экспорта: оценка + снапшот условий того дня.
 type ExportPair struct {
-	RatedOn string
-	Value   int
-	Note    string
-	RatedAt time.Time
-	Payload []byte
+	RatedOn  string
+	RatedFor string
+	Value    int
+	Note     string
+	RatedAt  time.Time
+	Payload  []byte
 }
 
 // ExportPairs — вся личная история пользователя (оценки + снимки условий)
 // для GDPR-экспорта: пары «оценка за день → условия этого дня».
 func (s *Store) ExportPairs(ctx context.Context, userID int64) ([]ExportPair, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT r.rated_on::text, r.value, r.note, r.rated_at, obs.payload
+		`SELECT r.rated_on::text, r.rated_for::text, r.value, r.note, r.rated_at, obs.payload
 		 FROM ratings r
-		 JOIN LATERAL (
+		 LEFT JOIN LATERAL (
 		     SELECT o.payload
 		     FROM observations o
 		     WHERE o.user_id = r.user_id
@@ -707,7 +768,7 @@ func (s *Store) ExportPairs(ctx context.Context, userID int64) ([]ExportPair, er
 		     LIMIT 1
 		 ) obs ON true
 		 WHERE r.user_id = $1
-		 ORDER BY r.rated_on`, userID)
+		 ORDER BY r.rated_for, r.rated_at`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -715,7 +776,7 @@ func (s *Store) ExportPairs(ctx context.Context, userID int64) ([]ExportPair, er
 	out := make([]ExportPair, 0, 16)
 	for rows.Next() {
 		var p ExportPair
-		if err := rows.Scan(&p.RatedOn, &p.Value, &p.Note, &p.RatedAt, &p.Payload); err != nil {
+		if err := rows.Scan(&p.RatedOn, &p.RatedFor, &p.Value, &p.Note, &p.RatedAt, &p.Payload); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

@@ -569,9 +569,10 @@ func (f *fakeAuthStore) UpsertRating(_ context.Context, userID int64, value int,
 	if ratedFor == "" {
 		ratedFor = ratedOn
 	}
+	now := time.Now().UTC()
 	for _, rt := range f.ratings[userID] {
-		if rt.RatedOn == ratedOn {
-			rt.Value, rt.Note, rt.RatedAt, rt.RatedFor = value, note, ratedAt, ratedFor
+		if rt.RatedFor == ratedFor {
+			rt.Value, rt.Note, rt.RatedAt, rt.RatedOn, rt.ReceivedAt = value, note, ratedAt, ratedOn, now
 			cp := *rt
 			return &cp, nil
 		}
@@ -579,6 +580,7 @@ func (f *fakeAuthStore) UpsertRating(_ context.Context, userID int64, value int,
 	rt := &model.Rating{
 		ID: f.nextRatingID, UserID: userID, Value: value, Note: note,
 		RatedAt: ratedAt, RatedOn: ratedOn, RatedFor: ratedFor,
+		ReceivedAt: now, FirstReceivedAt: now,
 	}
 	f.nextRatingID++
 	f.ratings[userID] = append(f.ratings[userID], rt)

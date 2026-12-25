@@ -271,25 +271,66 @@ type IndexFactor struct {
 	Delta float64 `json:"delta"`
 }
 
+type IndexDataQuality struct {
+	Status  string   `json:"status"`
+	Missing []string `json:"missing"`
+}
+
 // DayIndex — индекс качества дня: 100 = идеально, ниже — хуже.
 // Score собирается из штрафов Factors, каждый штраф объясним.
 type DayIndex struct {
-	Components map[string]float64 `json:"components"`
-	Band       string             `json:"band"`
-	Coverage   float64            `json:"coverage"`
-	Score      float64            `json:"score"`
-	Factors    []IndexFactor      `json:"factors"`
+	Components  map[string]float64 `json:"components"`
+	Band        string             `json:"band"`
+	Coverage    float64            `json:"coverage"`
+	Score       float64            `json:"score"`
+	Factors     []IndexFactor      `json:"factors"`
+	DataQuality *IndexDataQuality  `json:"data_quality,omitempty"`
 }
 
 // Rating — самооценка самочувствия пользователем (0–100, 100 = отлично).
+// Одна редактируемая запись хранится на целевой местный день rated_for;
+// rated_on — местный день момента ввода, received_at — серверное время
+// последнего получения, first_received_at — первого получения записи.
 type Rating struct {
-	ID       int64     `json:"id"`
-	UserID   int64     `json:"user_id"`
-	Value    int       `json:"value"`
-	Note     string    `json:"note,omitempty"`
-	RatedAt  time.Time `json:"rated_at"`
-	RatedOn  string    `json:"rated_on"`            // YYYY-MM-DD в таймзоне пользователя — день подачи, одна оценка на местный день
-	RatedFor string    `json:"rated_for,omitempty"` // день, к которому относится оценка; пусто = rated_on
+	ID              int64     `json:"id"`
+	UserID          int64     `json:"user_id"`
+	Value           int       `json:"value"`
+	Note            string    `json:"note,omitempty"`
+	RatedAt         time.Time `json:"rated_at"`
+	RatedOn         string    `json:"rated_on"`
+	RatedFor        string    `json:"rated_for"`
+	ReceivedAt      time.Time `json:"received_at,omitzero"`
+	FirstReceivedAt time.Time `json:"first_received_at,omitzero"`
+}
+
+// RatingRevision — сохранённая предыдущая версия оценки.
+type RatingRevision struct {
+	ID         int64     `json:"id"`
+	RatingID   int64     `json:"rating_id"`
+	Value      int       `json:"value"`
+	Note       string    `json:"note,omitempty"`
+	RatedOn    string    `json:"rated_on"`
+	RatedFor   string    `json:"rated_for"`
+	RatedAt    time.Time `json:"rated_at"`
+	ReceivedAt time.Time `json:"received_at"`
+	ArchivedAt time.Time `json:"archived_at"`
+}
+
+// IssuedReplayMetrics compares forecasts actually issued on an earlier day with
+// the ratings users later submitted for those target dates.
+type IssuedReplayMetrics struct {
+	Count             int      `json:"count"`
+	HorizonDays       int      `json:"horizon_days"`
+	MAE               float64  `json:"mae"`
+	Bias              float64  `json:"bias"`
+	IntervalHitRate   *float64 `json:"interval_hit_rate,omitempty"`
+	MeanBaselineMAE   *float64 `json:"mean_baseline_mae,omitempty"`
+	LastBaselineMAE   *float64 `json:"last_baseline_mae,omitempty"`
+	DirectionAccuracy *float64 `json:"direction_accuracy,omitempty"`
+	LowDayRecall      *float64 `json:"low_day_recall,omitempty"`
+	AvgIntervalWidth  float64  `json:"avg_interval_width"`
+	RelativeGainMean  *float64 `json:"relative_gain_vs_mean,omitempty"`
+	RelativeGainLast  *float64 `json:"relative_gain_vs_last,omitempty"`
 }
 
 // ForecastWeather — прогноз погоды на завтра (daily-строка Open-Meteo).

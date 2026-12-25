@@ -46,10 +46,11 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", "attachment; filename=psp_export_"+time.Now().UTC().Format("20060102")+".csv")
 		cw := csv.NewWriter(w)
-		_ = cw.Write([]string{"rated_on", "value", "note", "rated_at", "conditions"})
+		_ = cw.Write([]string{"rated_on", "rated_for", "value", "note", "rated_at", "conditions"})
 		for _, p := range pairs {
 			_ = cw.Write([]string{
 				p.RatedOn,
+				p.RatedFor,
 				strconv.Itoa(p.Value),
 				p.Note,
 				p.RatedAt.UTC().Format(time.RFC3339),
@@ -62,6 +63,7 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 
 	type pair struct {
 		RatedOn    string            `json:"rated_on"`
+		RatedFor   string            `json:"rated_for"`
 		Value      int               `json:"value"`
 		Note       string            `json:"note"`
 		RatedAt    time.Time         `json:"rated_at"`
@@ -71,9 +73,9 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	for _, p := range pairs {
 		var c model.Conditions
 		if json.Unmarshal(p.Payload, &c) == nil {
-			items = append(items, pair{RatedOn: p.RatedOn, Value: p.Value, Note: p.Note, RatedAt: p.RatedAt, Conditions: &c})
+			items = append(items, pair{RatedOn: p.RatedOn, RatedFor: p.RatedFor, Value: p.Value, Note: p.Note, RatedAt: p.RatedAt, Conditions: &c})
 		} else {
-			items = append(items, pair{RatedOn: p.RatedOn, Value: p.Value, Note: p.Note, RatedAt: p.RatedAt})
+			items = append(items, pair{RatedOn: p.RatedOn, RatedFor: p.RatedFor, Value: p.Value, Note: p.Note, RatedAt: p.RatedAt})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

@@ -388,7 +388,7 @@ func (s *Server) adminUserForecast(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "location_required")
 		return
 	}
-	resp, err := s.forecastCore(r.Context(), u)
+	resp, err := s.forecastCoreWithRecord(r.Context(), u, false)
 	if err != nil {
 		if errors.Is(err, errForecastSource) {
 			s.fail(w, r, http.StatusBadGateway, "forecast_failed")

@@ -396,11 +396,14 @@ paths:
       - $ref: "#/components/parameters/UserId"
     post:
       operationId: postRating
-      summary: "Самооценка самочувствия 0–100 (upsert: одна на местный день)"
+      summary: "Самооценка самочувствия 0–100 (одна запись на целевой день)"
       description: |
-        День считается в таймзоне пользователя: повторная оценка за тот же
-        местный день перезаписывает предыдущую. `rated_at` (RFC3339) — опционально
-        задним числом; день тоже считается по таймзоне пользователя на тот момент.
+        Запись хранится по целевому местному дню `rated_for` (сегодня или вчера):
+        повтор за тот же `rated_for` перезаписывает его и сохраняет ревизию, а
+        оценки за вчера и сегодня не перезаписывают друг друга. `rated_at`
+        задаёт момент ввода и местный день `rated_on`; сервер отдельно хранит
+        `received_at` и `first_received_at`. Повтор с тем же `request_id`
+        возвращает уже созданную запись без изменений (идемпотентность офлайн-очереди).
       tags: [Ratings]
       requestBody:
         required: true
@@ -409,9 +412,9 @@ paths:
             schema: { $ref: "#/components/schemas/RatingInput" }
             examples:
               today:
-                value: { value: 80, note: "нормальный день" }
+                value: { value: 80, note: "нормальный день", rated_for: "2026-12-25", request_id: "draft-1" }
               backdated:
-                value: { value: 62, rated_at: "2026-12-05T21:30:00Z" }
+                value: { value: 62, rated_at: "2026-12-05T21:30:00Z", rated_for: "2026-12-05" }
       responses:
         "201":
           description: Оценка записана за указанную местную дату.
@@ -426,7 +429,7 @@ paths:
           $ref: "#/components/responses/Forbidden"
     get:
       operationId: listRatings
-      summary: История самооценок, свежие первыми
+      summary: История самооценок, сначала за более свежие целевые дни
       tags: [Ratings]
       parameters:
         - name: limit
@@ -1049,6 +1052,111 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           description: "oauth_not_linked"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /api/v1/users/{id}/telegram:
+    get:
+      operationId: getTelegramLink
+      summary: Статус привязки Telegram-бота
+      tags: [Users]
+      security: [{ bearerAuth: [] }, { apiKeyAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: Статус привязки
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [linked, link_code_ttl_seconds]
+                properties:
+                  linked: { type: boolean }
+                  link_code_ttl_seconds: { type: integer, example: 600 }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/users/{id}/telegram/link-code:
+    post:
+      operationId: createTelegramLinkCode
+      summary: Одноразовый код для привязки Telegram-бота к аккаунту
+      tags: [Users]
+      security: [{ bearerAuth: [] }, { apiKeyAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: Код показать пользователю один раз; действует 10 минут
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, expires_at, expires_in]
+                properties:
+                  code: { type: string, example: K7M4P2QX }
+                  expires_at: { type: string, format: date-time }
+                  expires_in: { type: integer, example: 600 }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/users/{id}/telegram/unlink:
+    post:
+      operationId: unlinkTelegram
+      summary: Отвязать Telegram-бота (приложение отзывает все сессии, бот — свою)
+      tags: [Users]
+      security: [{ bearerAuth: [] }, { apiKeyAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: Привязка удалена
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [linked]
+                properties:
+                  linked: { type: boolean, const: false }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/telegram/redeem:
+    post:
+      operationId: redeemTelegramLinkCode
+      summary: Обменять одноразовый код на ограниченный токен Telegram-сессии (для бота)
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, maxLength: 16 }
+      responses:
+        "200":
+          description: Аккаунт привязан; токен сессии действует как Bearer и отзывается при /telegram/unlink или смене основного токена
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, user, api_token]
+                properties:
+                  status: { type: string, const: linked }
+                  user: { $ref: "#/components/schemas/User" }
+                  api_token: { type: string }
+        "400":
+          description: "invalid_json / telegram_code_invalid"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
@@ -1774,25 +1882,35 @@ components:
       type: object
       required: [value]
       properties:
-        rated_for: { type: string, format: date }
+        rated_for:
+          type: string
+          format: date
+          description: "Целевой местный день (сегодня или вчера); по умолчанию — местный день rated_at"
         checklist: { $ref: "#/components/schemas/Checklist" }
         value: { type: integer, minimum: 0, maximum: 100 }
         note: { type: string }
         rated_at:
           type: string
           format: date-time
-          description: Опционально задним числом (RFC3339); день — по таймзоне пользователя
+          description: "Момент ввода оценки на устройстве (RFC3339), в том числе из офлайн-черновика"
+        request_id:
+          type: string
+          maxLength: 128
+          description: "Ключ идемпотентности для офлайн-повторов; можно передать и в заголовке Idempotency-Key"
 
     Rating:
       type: object
+      required: [id, user_id, value, rated_at, rated_on, rated_for]
       properties:
         id: { type: integer, format: int64 }
         user_id: { type: integer, format: int64 }
         value: { type: integer, minimum: 0, maximum: 100 }
         note: { type: string }
         rated_at: { type: string, format: date-time }
-        rated_on: { type: string, format: date, description: Местный день подачи оценки }
-        rated_for: { type: string, format: date, description: "Местный день, к которому относится оценка" }
+        rated_on: { type: string, format: date, description: Местный день момента ввода оценки }
+        rated_for: { type: string, format: date, description: "Целевой местный день; одна редактируемая запись на день" }
+        received_at: { type: string, format: date-time, description: Серверное время последнего получения }
+        first_received_at: { type: string, format: date-time, description: Серверное время первого получения }
 
     RatingList:
       type: object
@@ -2036,6 +2154,19 @@ components:
         factors:
           type: array
           items: { $ref: "#/components/schemas/IndexFactor" }
+        data_quality:
+          type: object
+          description: Полнота входных групп индекса (не влияет на score)
+          required: [status, missing]
+          properties:
+            status:
+              type: string
+              enum: [complete, partial, limited]
+              description: "complete = все шесть групп; limited = покрытие < 50%; partial = остальное"
+            missing:
+              type: array
+              description: "Недоступные группы: thermal, pressure, light, air, weather, stability"
+              items: { type: string, enum: [thermal, pressure, light, air, weather, stability] }
 
     Conditions:
       type: object
@@ -2211,6 +2342,10 @@ components:
       properties:
         value: { type: number, minimum: 0, maximum: 100 }
         confidence: { type: string, enum: [very_low, low, medium, high] }
+        confidence_reasons:
+          type: array
+          description: "Причины снижения уверенности: stale_forecast, low_coverage, model_spread, personal_model"
+          items: { type: string, enum: [stale_forecast, low_coverage, model_spread, personal_model] }
         method: { type: string, enum: [index_only, index_shift, ridge_regression, sensitivity_regression] }
         range_low: { type: number }
         range_high: { type: number }
@@ -2336,6 +2471,22 @@ components:
           maxItems: 7
           items: { $ref: "#/components/schemas/WeeklyForecastDay" }
         personal: { $ref: "#/components/schemas/Personal", description: Личная оценка на завтра и справочные сведения }
+        issued_replay:
+          type: object
+          description: Проверка реально выданных прогнозов (из архива) на днях, где уже есть оценки
+          properties:
+            count: { type: integer }
+            horizon_days: { type: integer, description: "Горизонт выданного прогноза в днях (обычно 1 — накануне)" }
+            mae: { type: number }
+            bias: { type: number }
+            interval_hit_rate: { type: number, description: "Доля фактических оценок внутри показанного range_low..range_high" }
+            mean_baseline_mae: { type: number }
+            last_baseline_mae: { type: number }
+            direction_accuracy: { type: number }
+            low_day_recall: { type: number }
+            avg_interval_width: { type: number }
+            relative_gain_vs_mean: { type: number }
+            relative_gain_vs_last: { type: number }
 
     ProfileFactor:
       type: object
@@ -2383,6 +2534,7 @@ components:
       type: object
       properties:
         rated_on: { type: string }
+        rated_for: { type: string, format: date }
         value: { type: integer }
         note: { type: string }
         rated_at: { type: string, format: date-time }

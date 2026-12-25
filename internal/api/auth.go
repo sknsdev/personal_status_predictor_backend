@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/subtle"
 	"errors"
 	"net/http"
 	"strings"
@@ -44,6 +45,20 @@ func (s *Server) authUser(w http.ResponseWriter, r *http.Request, id int64) (*mo
 		return nil, false
 	}
 	if u.ID != id {
+		s.failUser(w, r, u, http.StatusForbidden, "forbidden")
+		return nil, false
+	}
+	return u, true
+}
+
+// authPrimaryUser authenticates the account's primary token and rejects
+// scoped Telegram session tokens for sensitive account operations.
+func (s *Server) authPrimaryUser(w http.ResponseWriter, r *http.Request, id int64) (*model.User, bool) {
+	u, ok := s.authUser(w, r, id)
+	if !ok {
+		return nil, false
+	}
+	if subtle.ConstantTimeCompare([]byte(tokenFrom(r)), []byte(u.ApiToken)) != 1 {
 		s.failUser(w, r, u, http.StatusForbidden, "forbidden")
 		return nil, false
 	}

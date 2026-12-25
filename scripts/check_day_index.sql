@@ -1,5 +1,6 @@
--- Сравнение дневного индекса с оценками за тот же день.
--- Даты с несколькими оценками имеют тот же вес, что и остальные.
+-- Сравнение дневного индекса с оценками за тот же целевой день.
+-- Baseline — среднее только тех оценок, что были получены сервером раньше
+-- проверяемого местного дня (защита от утечки офлайн-черновиков и правок).
 WITH pairs AS (
     SELECT d.user_id, d.local_day, d.day_index, avg(r.value) AS actual
     FROM day_conditions d
@@ -9,8 +10,10 @@ WITH pairs AS (
 ), prior_days AS (
     SELECT p.user_id, p.local_day, r.rated_for, avg(r.value) AS rating
     FROM pairs p
+    JOIN users u ON u.id = p.user_id
     JOIN ratings r ON r.user_id = p.user_id
-        AND r.rated_for < p.local_day AND r.rated_on < p.local_day
+        AND r.rated_for < p.local_day
+        AND (r.first_received_at AT TIME ZONE psp_observation_timezone(u.timezone))::date < p.local_day
     GROUP BY p.user_id, p.local_day, r.rated_for
 ), baseline AS (
     SELECT user_id, local_day, avg(rating) AS expected

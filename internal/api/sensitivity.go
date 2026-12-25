@@ -141,8 +141,12 @@ func replayBaseline(samples []wellbeing.TrainSample) func(string, []string) map[
 }
 
 func (s *Server) applySensitivity(ctx context.Context, u *model.User, f *model.ForecastDay, samples []wellbeing.TrainSample, p *wellbeing.Prediction) personalpredict.Result {
+	return s.applySensitivityWithContext(ctx, u, f, samples, p, false)
+}
+
+func (s *Server) applySensitivityWithContext(ctx context.Context, u *model.User, f *model.ForecastDay, samples []wellbeing.TrainSample, p *wellbeing.Prediction, uncertain bool) personalpredict.Result {
 	fallback := personalpredict.Result{Base: p.Value, Value: p.Value}
-	if f.ForecastWeather == nil || f.DayIndex.Coverage < 80 || (f.ModelSpread != nil && *f.ModelSpread >= 10) {
+	if uncertain || f.ForecastWeather == nil || f.DayIndex.Coverage < 80 || (f.ModelSpread != nil && *f.ModelSpread >= 10) {
 		fallback.Reason = "uncertain_forecast"
 		return fallback
 	}

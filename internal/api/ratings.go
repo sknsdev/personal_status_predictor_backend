@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"psp/internal/model"
@@ -30,6 +31,7 @@ func (s *Server) postRating(w http.ResponseWriter, r *http.Request) {
 		Note      string           `json:"note"`
 		RatedAt   string           `json:"rated_at"`  // RFC3339, опционально — момент подачи задним числом
 		RatedFor  string           `json:"rated_for"` // YYYY-MM-DD, опционально — день, к которому относится оценка
+		RequestID string           `json:"request_id"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		s.failUser(w, r, u, http.StatusBadRequest, "invalid_json")
@@ -37,6 +39,14 @@ func (s *Server) postRating(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Value == nil || *req.Value < 0 || *req.Value > 100 {
 		s.failUser(w, r, u, http.StatusBadRequest, "value_range")
+		return
+	}
+	requestID := strings.TrimSpace(req.RequestID)
+	if requestID == "" {
+		requestID = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	}
+	if len(requestID) > 128 {
+		s.failUser(w, r, u, http.StatusBadRequest, "request_id_invalid")
 		return
 	}
 	ratedAt := time.Now().UTC()
@@ -62,7 +72,7 @@ func (s *Server) postRating(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	rt, err := s.store.UpsertRatingWithDiary(r.Context(), id, *req.Value, req.Note, ratedAt, ratedFor, u.Timezone, req.Checklist)
+	rt, err := s.store.UpsertRatingWithDiaryRequest(r.Context(), id, *req.Value, req.Note, ratedAt, ratedFor, u.Timezone, requestID, req.Checklist)
 	if err != nil {
 		s.failUser(w, r, u, http.StatusInternalServerError, "internal")
 		return
