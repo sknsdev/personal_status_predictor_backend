@@ -104,6 +104,14 @@ func NewAggregator(cfg config.Config) *Aggregator {
 				}
 			},
 		),
+		newGlobalSource("official_alerts", cfg.GlobalTTL,
+			func(ctx context.Context, c *Client, _, _ float64) (*officialAlertsSnapshot, error) {
+				return c.fetchOfficialAlerts(ctx)
+			},
+			func(m *model.Conditions, snap *officialAlertsSnapshot, lat, lon float64) {
+				m.OfficialAlerts = filterOfficialAlerts(snap, lat, lon, time.Now())
+			},
+		),
 		a.climate,
 	}
 
