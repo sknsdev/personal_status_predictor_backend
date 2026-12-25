@@ -9,8 +9,12 @@ import (
 )
 
 type weatherSeries struct {
-	location *time.Location
-	days     map[string]*model.ForecastWeather
+	location        *time.Location
+	timezone        string
+	model           string
+	hourly          hourlyWeather
+	hourlyUpdatedAt time.Time
+	days            map[string]*model.ForecastWeather
 }
 
 func forecastLocation(zone string, offset int) *time.Location {
@@ -57,9 +61,17 @@ func (c *Client) forecastModel(ctx context.Context, lat, lon float64, name strin
 		return weatherSeries{}, err
 	}
 
+	timezone := r.Timezone
+	if timezone == "" {
+		timezone = forecastLocation(r.Timezone, r.UTCOffsetSeconds).String()
+	}
 	out := weatherSeries{
-		location: forecastLocation(r.Timezone, r.UTCOffsetSeconds),
-		days:     make(map[string]*model.ForecastWeather, len(r.Daily.Time)),
+		location:        forecastLocation(r.Timezone, r.UTCOffsetSeconds),
+		timezone:        timezone,
+		model:           name,
+		hourly:          r.Hourly,
+		hourlyUpdatedAt: time.Now().UTC(),
+		days:            make(map[string]*model.ForecastWeather, len(r.Daily.Time)),
 	}
 	for i, d := range r.Daily.Time {
 		if !present(r.Daily.TempMin, i) || !present(r.Daily.TempMax, i) || *r.Daily.TempMin[i] > *r.Daily.TempMax[i] {

@@ -523,6 +523,44 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
 
+  /api/v1/planning-windows:
+    get:
+      operationId: getPlanningWindows
+      summary: Окна 07:00–22:00 на ближайшие 48 ч для прогулки/проветривания
+      description: |
+        Почасовой прогноз выбранной погодной модели (Open-Meteo) по точке:
+        `?lat=&lon=` публично или `?user_id=` с токеном. Возвращает только
+        конверт planning_windows (без записи снапшота).
+      tags: [Conditions]
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - {}
+      parameters:
+        - name: user_id
+          in: query
+          schema: { type: integer, format: int64 }
+        - name: lat
+          in: query
+          schema: { type: number, minimum: -90, maximum: 90 }
+        - name: lon
+          in: query
+          schema: { type: number, minimum: -180, maximum: 180 }
+      responses:
+        "200":
+          description: Окна для прогулки/проветривания
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlanningWindows" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "502":
+          $ref: "#/components/responses/ForecastFailed"
+
   /api/v1/horoscope:
     get:
       operationId: getHoroscope
@@ -2127,6 +2165,35 @@ components:
           description: Ближайшие (лимит PSP_FIRE_LIMIT)
           items: { $ref: "#/components/schemas/Fire" }
 
+    OfficialAlert:
+      type: object
+      description: Официальное предупреждение CAP 1.2 (Росгидромет / Meteoinfo), отфильтрованное по точке
+      properties:
+        id: { type: string, description: CAP identifier }
+        event: { type: string }
+        severity: { type: string, enum: [Minor, Moderate, Severe, Extreme, Unknown] }
+        urgency: { type: string, enum: [Immediate, Expected, Future, Past, Unknown] }
+        certainty: { type: string, enum: [Observed, Likely, Possible, Unlikely, Unknown] }
+        msg_type: { type: string, description: Alert/Update/Cancel }
+        headline: { type: string }
+        description: { type: string }
+        instruction: { type: string }
+        area: { type: string }
+        onset: { type: string, format: date-time }
+        expires: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        source: { type: string, example: "Росгидромет / Meteoinfo" }
+        url: { type: string, description: URL исходного CAP-документа }
+
+    OfficialAlerts:
+      type: object
+      properties:
+        fetched_at: { type: string, format: date-time }
+        source_url: { type: string }
+        alerts:
+          type: array
+          items: { $ref: "#/components/schemas/OfficialAlert" }
+
     ClimateNormals:
       type: object
       description: Сезонная норма месяца для этой точки (ERA5-архив); индекс меряет отклонения от неё
@@ -2180,6 +2247,7 @@ components:
         space_weather: { $ref: "#/components/schemas/SpaceWeather" }
         seismic: { $ref: "#/components/schemas/Seismic" }
         fires: { $ref: "#/components/schemas/Fires" }
+        official_alerts: { $ref: "#/components/schemas/OfficialAlerts" }
         climate: { $ref: "#/components/schemas/ClimateNormals" }
         astro: { $ref: "#/components/schemas/Astro" }
         personal: { $ref: "#/components/schemas/Personal" }
@@ -2455,6 +2523,58 @@ components:
         stale: { type: boolean, description: Последний доступный индекс используется после сбоя или потери покрытия }
         plan: { $ref: "#/components/schemas/PlanningIndex" }
 
+    PlanningDataQuality:
+      type: object
+      required: [status, missing]
+      properties:
+        status: { type: string, enum: [complete, partial, limited] }
+        missing:
+          type: array
+          items: { type: string }
+
+    PlanningMetrics:
+      type: object
+      properties:
+        apparent_temp_c: { type: number }
+        wind_kmh: { type: number }
+        gust_kmh: { type: number }
+        precip_probability_pct: { type: number }
+        precipitation_mm: { type: number }
+        uv_index: { type: number }
+
+    PlanningWindow:
+      type: object
+      required: [start, end, hours, score, reasons, cautions, missing, metrics]
+      properties:
+        start: { type: string, format: date-time }
+        end: { type: string, format: date-time }
+        hours: { type: integer, minimum: 2, maximum: 4 }
+        score: { type: number, minimum: 0, maximum: 100 }
+        reasons:
+          type: array
+          items: { type: string, enum: [comfortable_temperature, calm_wind, dry, low_uv, low_cloud, good_visibility] }
+        cautions:
+          type: array
+          items: { type: string, enum: [hot, cold, windy, gusty, rain_likely, high_uv, snow] }
+        missing:
+          type: array
+          items: { type: string }
+        metrics: { $ref: "#/components/schemas/PlanningMetrics" }
+
+    PlanningWindows:
+      type: object
+      required: [generated_at, timezone, source, data_quality, windows]
+      properties:
+        generated_at: { type: string, format: date-time }
+        timezone: { type: string }
+        source: { type: string, example: open-meteo }
+        hourly_forecast_updated_at: { type: string, format: date-time }
+        data_quality: { $ref: "#/components/schemas/PlanningDataQuality" }
+        windows:
+          type: array
+          maxItems: 3
+          items: { $ref: "#/components/schemas/PlanningWindow" }
+
     ForecastResponse:
       type: object
       properties:
@@ -2471,6 +2591,7 @@ components:
           maxItems: 7
           items: { $ref: "#/components/schemas/WeeklyForecastDay" }
         personal: { $ref: "#/components/schemas/Personal", description: Личная оценка на завтра и справочные сведения }
+        planning_windows: { $ref: "#/components/schemas/PlanningWindows" }
         issued_replay:
           type: object
           description: Проверка реально выданных прогнозов (из архива) на днях, где уже есть оценки

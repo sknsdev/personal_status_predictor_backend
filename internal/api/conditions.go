@@ -129,6 +129,21 @@ func (s *Server) dayIndex(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// planningWindows — окна 07:00–22:00 на ближайшие 48 ч для прогулки/проветривания.
+// Тот же разбор точки, что у /conditions: ?user_id= или ?lat=&lon=.
+func (s *Server) planningWindows(w http.ResponseWriter, r *http.Request) {
+	_, lat, lon, ok := s.resolvePoint(w, r)
+	if !ok {
+		return
+	}
+	pw, err := s.agg.PlanningWindows(r.Context(), lat, lon)
+	if err != nil {
+		s.fail(w, r, http.StatusBadGateway, "forecast_failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, pw)
+}
+
 // errForecastSource — внешние источники прогноза недоступны (502, не 500).
 var errForecastSource = errors.New("forecast source unavailable")
 
@@ -184,7 +199,7 @@ func (s *Server) forecastCoreWithRecord(ctx context.Context, u *model.User, reco
 		})
 	}
 
-	f, week, err := s.agg.WeeklyForecast(ctx, u.Latitude, u.Longitude)
+	f, week, planning, err := s.agg.WeeklyForecastWithPlanning(ctx, u.Latitude, u.Longitude)
 	if err != nil {
 		return nil, errForecastSource
 	}
@@ -236,6 +251,7 @@ func (s *Server) forecastCoreWithRecord(ctx context.Context, u *model.User, reco
 		"model":               info,
 		"tomorrow":            f,
 		"week":                week,
+		"planning_windows":    planning,
 	}
 	if replay := s.issuedForecastReplay(ctx, u); replay != nil {
 		resp["issued_replay"] = replay

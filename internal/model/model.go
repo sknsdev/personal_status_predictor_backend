@@ -194,19 +194,20 @@ type ClimateNormals struct {
 // Каждый блок независим: отказ источника не ломает ответ,
 // ошибка попадает в Errors, остальное отдаётся.
 type Conditions struct {
-	Location     *Location         `json:"location"`
-	FetchedAt    time.Time         `json:"fetched_at"`
-	Weather      *Weather          `json:"weather,omitempty"`
-	AirQuality   *AirQuality       `json:"air_quality,omitempty"`
-	StationAQ    *StationAQ        `json:"station_aq,omitempty"` // инструментальные замеры ближайшей станции
-	SpaceWeather *SpaceWeather     `json:"space_weather,omitempty"`
-	Seismic      *Seismic          `json:"seismic,omitempty"`
-	Fires        *Fires            `json:"fires,omitempty"`
-	Climate      *ClimateNormals   `json:"climate,omitempty"`   // сезонная норма месяца для этой точки
-	DayIndex     *DayIndex         `json:"day_index,omitempty"` // индекс качества дня, считается из блоков выше
-	Astro        *Astro            `json:"astro,omitempty"`     // детерминированная астрономия/астрология, локальный счёт
-	Personal     *Personal         `json:"personal,omitempty"`  // персональная надстройка индекса дня (нужен birth_date)
-	Errors       map[string]string `json:"errors,omitempty"`
+	Location       *Location         `json:"location"`
+	FetchedAt      time.Time         `json:"fetched_at"`
+	Weather        *Weather          `json:"weather,omitempty"`
+	AirQuality     *AirQuality       `json:"air_quality,omitempty"`
+	StationAQ      *StationAQ        `json:"station_aq,omitempty"` // инструментальные замеры ближайшей станции
+	SpaceWeather   *SpaceWeather     `json:"space_weather,omitempty"`
+	Seismic        *Seismic          `json:"seismic,omitempty"`
+	Fires          *Fires            `json:"fires,omitempty"`
+	OfficialAlerts *OfficialAlerts   `json:"official_alerts,omitempty"` // официальные CAP-предупреждения рядом с точкой
+	Climate        *ClimateNormals   `json:"climate,omitempty"`         // сезонная норма месяца для этой точки
+	DayIndex       *DayIndex         `json:"day_index,omitempty"`       // индекс качества дня, считается из блоков выше
+	Astro          *Astro            `json:"astro,omitempty"`           // детерминированная астрономия/астрология, локальный счёт
+	Personal       *Personal         `json:"personal,omitempty"`        // персональная надстройка индекса дня (нужен birth_date)
+	Errors         map[string]string `json:"errors,omitempty"`
 }
 
 // AstroBody — одно тело: геоцентрическая тропическая долгота, знак, ретроградность.

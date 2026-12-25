@@ -24,9 +24,12 @@ type forecastEntry struct {
 }
 
 type forecastWeek struct {
-	location *time.Location
-	asOf     string
-	days     [planningDays]forecastEntry
+	location        *time.Location
+	timezone        string
+	hourly          []planningHour
+	hourlyUpdatedAt time.Time
+	asOf            string
+	days            [planningDays]forecastEntry
 }
 
 func (w *forecastWeek) valid(now time.Time) bool {
@@ -50,27 +53,19 @@ func (a *Aggregator) Forecast(ctx context.Context, lat, lon float64) (*model.For
 // WeeklyForecast returns the detailed tomorrow forecast and seven local dates
 // starting tomorrow, all built from the same refresh.
 func (a *Aggregator) WeeklyForecast(ctx context.Context, lat, lon float64) (*model.ForecastDay, []model.WeeklyForecastDay, error) {
-	key := a.gridKey(lat, lon)
-	valid := func(w *forecastWeek) bool {
-		return w.valid(time.Now())
-	}
-	refresh := func(ctx context.Context, previous *forecastWeek) (*forecastWeek, error) {
-		return a.refreshForecastWeek(ctx, lat, lon, previous)
-	}
-	var w *forecastWeek
-	for {
-		week, err := a.forecastCache.GetOrRefresh(ctx, key, valid, refresh)
-		if err != nil {
-			return nil, nil, err
-		}
-		// A shared refresh started before midnight may complete after midnight.
-		if week.asOf == time.Now().In(week.location).Format(time.DateOnly) {
-			w = week
-			break
-		}
+	f, days, _, err := a.WeeklyForecastWithPlanning(ctx, lat, lon)
+	return f, days, err
+}
+
+// WeeklyForecastWithPlanning returns tomorrow's forecast, the seven-day plan
+// and the hourly planning windows built from the same cached forecast week.
+func (a *Aggregator) WeeklyForecastWithPlanning(ctx context.Context, lat, lon float64) (*model.ForecastDay, []model.WeeklyForecastDay, *model.PlanningWindows, error) {
+	w, err := a.forecastWeekAt(ctx, lat, lon)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	if w.days[0].forecast == nil {
-		return nil, nil, errors.New("weather forecast unavailable for tomorrow")
+		return nil, nil, nil, errors.New("weather forecast unavailable for tomorrow")
 	}
 	days := make([]model.WeeklyForecastDay, len(w.days))
 	for i, day := range w.days {
@@ -79,10 +74,49 @@ func (a *Aggregator) WeeklyForecast(ctx context.Context, lat, lon float64) (*mod
 	tomorrow := *w.days[0].forecast
 	noon, err := time.ParseInLocation("2006-01-02T15:04", days[0].Date+"T12:00", w.location)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	tomorrow.Astro = astro.Compute(noon.UTC())
-	return &tomorrow, days, nil
+	return &tomorrow, days, w.planning(time.Now()), nil
+}
+
+// PlanningWindows returns planning windows for the next 48h from the cached
+// forecast week (same refresh as WeeklyForecast, no duplicate network calls).
+func (a *Aggregator) PlanningWindows(ctx context.Context, lat, lon float64) (*model.PlanningWindows, error) {
+	w, err := a.forecastWeekAt(ctx, lat, lon)
+	if err != nil {
+		return nil, err
+	}
+	return w.planning(time.Now()), nil
+}
+
+func (a *Aggregator) forecastWeekAt(ctx context.Context, lat, lon float64) (*forecastWeek, error) {
+	key := a.gridKey(lat, lon)
+	valid := func(w *forecastWeek) bool {
+		return w.valid(time.Now())
+	}
+	refresh := func(ctx context.Context, previous *forecastWeek) (*forecastWeek, error) {
+		return a.refreshForecastWeek(ctx, lat, lon, previous)
+	}
+	for {
+		week, err := a.forecastCache.GetOrRefresh(ctx, key, valid, refresh)
+		if err != nil {
+			return nil, err
+		}
+		// A shared refresh started before midnight may complete after midnight.
+		if week.asOf == time.Now().In(week.location).Format(time.DateOnly) {
+			return week, nil
+		}
+	}
+}
+
+func (w *forecastWeek) planning(now time.Time) *model.PlanningWindows {
+	var updated *time.Time
+	if !w.hourlyUpdatedAt.IsZero() {
+		u := w.hourlyUpdatedAt
+		updated = &u
+	}
+	return buildPlanningWindows(w.hourly, w.location, now, w.timezone, updated)
 }
 
 func (a *Aggregator) refreshForecastWeek(ctx context.Context, lat, lon float64, previous *forecastWeek) (*forecastWeek, error) {
@@ -159,6 +193,35 @@ func (a *Aggregator) refreshForecastWeek(ctx context.Context, lat, lon float64, 
 			compareModels(f, alternatives, climate)
 		}
 		out.days[i] = nextForecastEntry(date, now, loc, f, old)
+	}
+	out.timezone = loc.String()
+	var chosen *weatherSeries
+	if w0 := out.days[0].forecast; w0 != nil && w0.ForecastWeather != nil {
+		for i := range series {
+			if series[i].model == w0.ForecastWeather.WeatherModel && len(series[i].hourly.Time) > 0 {
+				chosen = &series[i]
+				break
+			}
+		}
+	}
+	if chosen == nil {
+		for i := range series {
+			if len(series[i].hourly.Time) > 0 {
+				chosen = &series[i]
+				break
+			}
+		}
+	}
+	if chosen != nil {
+		if chosen.timezone != "" {
+			out.timezone = chosen.timezone
+		}
+		out.hourlyUpdatedAt = chosen.hourlyUpdatedAt
+		out.hourly = trimPlanningHours(planningHoursFromHourly(chosen.hourly, loc), now, now.Add(planningHorizon))
+	} else if previous != nil && len(previous.hourly) > 0 {
+		out.timezone = previous.timezone
+		out.hourlyUpdatedAt = previous.hourlyUpdatedAt
+		out.hourly = previous.hourly
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

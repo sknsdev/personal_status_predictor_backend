@@ -6,7 +6,8 @@ import (
 	"time"
 )
 
-const hourlyExposure = "&hourly=temperature_2m,apparent_temperature,pressure_msl,wind_gusts_10m,cloud_cover,precipitation,visibility,sunshine_duration"
+const hourlyExposure = "&hourly=temperature_2m,apparent_temperature,pressure_msl,wind_gusts_10m,cloud_cover,precipitation,visibility,sunshine_duration" +
+	",wind_speed_10m,precipitation_probability,weather_code,snowfall,uv_index"
 
 type hourlyWeather struct {
 	Time       []string   `json:"time"`
@@ -14,10 +15,31 @@ type hourlyWeather struct {
 	Feels      []*float64 `json:"apparent_temperature"`
 	Pressure   []*float64 `json:"pressure_msl"`
 	Gust       []*float64 `json:"wind_gusts_10m"`
+	Wind       []*float64 `json:"wind_speed_10m"`
 	Cloud      []*float64 `json:"cloud_cover"`
 	Rain       []*float64 `json:"precipitation"`
+	PrecipProb []*float64 `json:"precipitation_probability"`
 	Visibility []*float64 `json:"visibility"`
 	Sun        []*float64 `json:"sunshine_duration"`
+	Code       []*int     `json:"weather_code"`
+	Snow       []*float64 `json:"snowfall"`
+	UV         []*float64 `json:"uv_index"`
+}
+
+func atPtr(values []*float64, i int) *float64 {
+	if present(values, i) {
+		v := *values[i]
+		return &v
+	}
+	return nil
+}
+
+func intPtr(values []*int, i int) *int {
+	if i >= 0 && i < len(values) && values[i] != nil {
+		v := *values[i]
+		return &v
+	}
+	return nil
 }
 
 type readings struct {
