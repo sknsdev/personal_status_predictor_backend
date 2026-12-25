@@ -12,7 +12,9 @@ import (
 
 	"psp/internal/config"
 	"psp/internal/model"
+	"psp/internal/personalpredict"
 	"psp/internal/store"
+	"psp/internal/wellbeing"
 )
 
 func TestRatingTargetTelegramAndReplayIntegration(t *testing.T) {
@@ -138,6 +140,30 @@ func TestRatingTargetTelegramAndReplayIntegration(t *testing.T) {
 	replay := s.issuedForecastReplay(ctx, u)
 	if replay == nil || replay.Count != 1 || replay.HorizonDays != 1 || replay.MAE != 5 || replay.IntervalHitRate == nil || *replay.IntervalHitRate != 1 {
 		t.Fatalf("issued replay = %+v", replay)
+	}
+	tomorrow := now.AddDate(0, 0, 1).Format(time.DateOnly)
+	f := &model.ForecastDay{
+		ForecastWeather: &model.ForecastWeather{Date: tomorrow, WeatherModel: "best_match", TempMin: 10, TempMax: 20, DaylightSeconds: 36000},
+		AQForecast:      &model.AQForecast{Date: tomorrow, EAQI: 20, PM25: 10},
+		KpAssumed:       2,
+		KpSource:        "forecast",
+		DayIndex:        &model.DayIndex{Score: 85, Coverage: 90, DataQuality: &model.IndexDataQuality{Status: "partial", Missing: []string{"stability"}}},
+	}
+	week := []model.WeeklyForecastDay{{Date: tomorrow}}
+	pred := wellbeing.Prediction{Value: 77, Confidence: "medium", Method: "index_shift", RangeLow: 66, RangeHigh: 88}
+	s.recordForecast(ctx, u, f, week, pred, personalpredict.Result{Base: 77, Value: 77}, nil, time.Now().UTC())
+	rows, err := st.ForecastArchive(ctx, u.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, row := range rows {
+		if row.TargetDate == tomorrow && row.HorizonDays == 1 && row.Predicted == 77 && row.WeatherModel == "best_match" && strings.Contains(string(row.Payload), `"stability"`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("recordForecast did not archive tomorrow: %+v", rows)
 	}
 
 	// Telegram link code -> scoped session token -> status -> unlink / restrictions.
