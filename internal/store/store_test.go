@@ -2,10 +2,69 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 	"time"
 )
+
+func TestMigrateDoesNotReplayAppliedFilesIntegration(t *testing.T) {
+	st, ctx := isolatedRollupStore(t)
+	user, err := st.CreateUser(ctx, "migration journal", 0, 0, "UTC", "en", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.pool.Exec(ctx, `INSERT INTO ratings (user_id, value, rated_on) VALUES ($1, 50, current_date)`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var missingTarget bool
+	if err := st.pool.QueryRow(ctx, `SELECT rated_for IS NULL FROM ratings WHERE user_id = $1`, user.ID).Scan(&missingTarget); err != nil {
+		t.Fatal(err)
+	}
+	if !missingTarget {
+		t.Fatal("applied migration 006 ran a second time")
+	}
+}
+
+func TestConcurrentProfilePatchesIntegration(t *testing.T) {
+	st, ctx := isolatedRollupStore(t)
+	user, err := st.CreateUser(ctx, "original", 0, 0, "UTC", "en", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		name := fmt.Sprintf("profile %d", i)
+		locale := []string{"ru", "en"}[i%2]
+		start := make(chan struct{})
+		errs := make(chan error, 2)
+		go func() {
+			<-start
+			_, err := st.UpdateUser(ctx, user.ID, &name, nil, nil, nil, nil, nil, "")
+			errs <- err
+		}()
+		go func() {
+			<-start
+			_, err := st.UpdateUserAdmin(ctx, user.ID, AdminUserPatch{Locale: &locale})
+			errs <- err
+		}()
+		close(start)
+		for range 2 {
+			if err := <-errs; err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := st.GetUser(ctx, user.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Name != name || got.Locale != locale {
+			t.Fatalf("profile = (%q, %q), want (%q, %q)", got.Name, got.Locale, name, locale)
+		}
+	}
+}
 
 // TestDayInLocation — местный день, а не UTC-день: 23:30 UTC — это уже
 // следующий день в Риге (UTC+2 зимой), но ещё текущий в Нью-Йорке (UTC−5).

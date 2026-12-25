@@ -43,91 +43,33 @@ type AdminUserPatch struct {
 // состояния «часть изменений применена» не бывает. ErrNotFound, если
 // пользователя нет; ErrEmailTaken при занятом email (unique index).
 func (s *Store) UpdateUserAdmin(ctx context.Context, id int64, p AdminUserPatch) (*model.User, error) {
-	cur, err := s.GetUser(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-
-	name := cur.Name
-	if p.Name != nil {
-		name = *p.Name
-	}
-
-	var emailVal any
-	if cur.Email != "" {
-		emailVal = cur.Email
-	}
+	var email *string
 	if p.Email != nil {
-		emailVal = nil
-		if *p.Email != "" {
-			emailVal = normalizeEmail(*p.Email)
-		}
+		normalized := normalizeEmail(*p.Email)
+		email = &normalized
 	}
-
-	var latVal, lonVal any
-	if cur.LocationSet {
-		latVal, lonVal = cur.Latitude, cur.Longitude
+	var lat, lon *float64
+	if p.Latitude != nil && p.Longitude != nil {
+		lat, lon = p.Latitude, p.Longitude
 	}
-	switch {
-	case p.ClearLocation:
-		latVal, lonVal = nil, nil
-	case p.Latitude != nil && p.Longitude != nil:
-		latVal, lonVal = *p.Latitude, *p.Longitude
-	}
-
-	tz := cur.Timezone
-	if p.Timezone != nil && *p.Timezone != "" {
-		tz = *p.Timezone
-	}
-	locale := cur.Locale
-	if p.Locale != nil && *p.Locale != "" {
-		locale = *p.Locale
-	}
-
-	var birthVal any
-	if cur.BirthDate != nil {
-		birthVal = *cur.BirthDate
-	}
-	sign := cur.SunSign
-	if p.BirthDate != nil {
-		if *p.BirthDate == "" {
-			birthVal, sign = nil, ""
-		} else {
-			birthVal, sign = *p.BirthDate, p.SunSign
-		}
-	}
-
-	var hourVal any
-	if cur.NotifyHour != nil {
-		hourVal = *cur.NotifyHour
-	}
-	if p.SetNotifyHour {
-		hourVal = nil
-		if p.NotifyHour != nil {
-			hourVal = *p.NotifyHour
-		}
-	}
-
-	var webhookVal any
-	if cur.WebhookURL != nil {
-		webhookVal = *cur.WebhookURL
-	}
-	if p.SetWebhook {
-		webhookVal = nil
-		if p.WebhookURL != nil {
-			webhookVal = *p.WebhookURL
-		}
-	}
-
 	row := s.pool.QueryRow(ctx,
 		`UPDATE users
-		 SET name = $2, email = $3, latitude = $4, longitude = $5, timezone = $6,
-		     locale = $7, birth_date = $8, sun_sign = $9, notify_hour = $10,
-		     webhook_url = $11, updated_at = now()
+		 SET name = COALESCE($2, name),
+		     email = CASE WHEN $3::text IS NULL THEN email ELSE NULLIF($3, '') END,
+		     latitude = CASE WHEN $4 THEN NULL ELSE COALESCE($5, latitude) END,
+		     longitude = CASE WHEN $4 THEN NULL ELSE COALESCE($6, longitude) END,
+		     timezone = COALESCE(NULLIF($7, ''), timezone),
+		     locale = COALESCE(NULLIF($8, ''), locale),
+		     birth_date = CASE WHEN $9::text IS NULL THEN birth_date ELSE NULLIF($9, '')::date END,
+		     sun_sign = CASE WHEN $9 IS NULL THEN sun_sign WHEN $9 = '' THEN NULL ELSE $10 END,
+		     notify_hour = CASE WHEN $11 THEN $12 ELSE notify_hour END,
+		     webhook_url = CASE WHEN $13 THEN $14 ELSE webhook_url END,
+		     updated_at = now()
 		 WHERE id = $1
 		 RETURNING `+userCols,
-		id, name, emailVal, latVal, lonVal, tz, locale, birthVal,
-		sunSignOrNULL(sign), hourVal, webhookVal)
+		id, p.Name, email, p.ClearLocation, lat, lon,
+		p.Timezone, p.Locale, p.BirthDate, sunSignOrNULL(p.SunSign),
+		p.SetNotifyHour, p.NotifyHour, p.SetWebhook, p.WebhookURL)
 	u, err := scanUser(row)
 	if err != nil {
 		if isUniqueViolation(err) {

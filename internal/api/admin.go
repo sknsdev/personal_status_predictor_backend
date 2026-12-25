@@ -249,7 +249,7 @@ func (s *Server) adminUserSnapshot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusInternalServerError, "internal")
 		return
 	}
-	if ierr := s.store.InsertObservation(r.Context(), u.ID, u.Latitude, u.Longitude, payload); ierr != nil {
+	if _, ierr := s.store.InsertObservationIfDue(r.Context(), u.ID, u.Latitude, u.Longitude, payload, 0); ierr != nil {
 		logSnapshotErr(u.ID, ierr)
 		s.fail(w, r, http.StatusInternalServerError, "internal")
 		return

@@ -121,12 +121,15 @@ func (s *Server) snapshotUser(ctx context.Context, u model.User) bool {
 	if err != nil {
 		return false
 	}
-	if err := s.store.InsertObservation(ctx, u.ID, u.Latitude, u.Longitude, payload); err != nil {
+	inserted, err := s.store.InsertObservationIfDue(ctx, u.ID, u.Latitude, u.Longitude, payload, s.cfg.SnapshotInterval)
+	if err != nil {
 		logSnapshotErr(u.ID, err)
 		return false
 	}
-	log.Printf("snapshotter: user %d (%s) snapshotted", u.ID, u.Name)
-	return true
+	if inserted {
+		log.Printf("snapshotter: user %d (%s) snapshotted", u.ID, u.Name)
+	}
+	return inserted
 }
 
 func logSnapshotErr(userID int64, err error) {

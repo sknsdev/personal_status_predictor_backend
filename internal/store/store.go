@@ -63,26 +63,53 @@ func (s *Store) Close() { s.pool.Close() }
 // Ping — живость соединения с БД (для /healthz).
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
-// Migrate применяет все SQL-файлы из migrations/ по порядку имени.
-// Скрипты идемпотентны (IF NOT EXISTS), отдельная таблица миграций не нужна.
+// Migrate применяет новые SQL-файлы по порядку имени. При первом запуске
+// с журналом прежние идемпотентные миграции безопасно повторяются.
 func (s *Store) Migrate(ctx context.Context) error {
 	entries, err := migrationsFS.ReadDir("migrations")
 	if err != nil {
 		return err
 	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(710269335011)`); err != nil {
+		return fmt.Errorf("lock schema migrations: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS psp_schema_migrations (
+		filename TEXT PRIMARY KEY,
+		applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+	)`); err != nil {
+		return fmt.Errorf("create schema migration journal: %w", err)
+	}
 	for _, e := range entries {
 		if e.IsDir() {
+			continue
+		}
+		var applied bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM psp_schema_migrations WHERE filename = $1
+		)`, e.Name()).Scan(&applied); err != nil {
+			return fmt.Errorf("check migration %s: %w", e.Name(), err)
+		}
+		if applied {
 			continue
 		}
 		sql, err := migrationsFS.ReadFile("migrations/" + e.Name())
 		if err != nil {
 			return err
 		}
-		if _, err := s.pool.Exec(ctx, string(sql)); err != nil {
-			return err
+		if _, err := tx.Exec(ctx, string(sql)); err != nil {
+			return fmt.Errorf("apply migration %s: %w", e.Name(), err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO psp_schema_migrations (filename) VALUES ($1)`, e.Name()); err != nil {
+			return fmt.Errorf("record migration %s: %w", e.Name(), err)
 		}
 	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 func scanUser(row pgx.Row) (*model.User, error) {
@@ -208,50 +235,20 @@ func (s *Store) ListUsers(ctx context.Context) ([]model.User, error) {
 // birthDate: nil — не трогать; *"" — очистить; *"YYYY-MM-DD" — установить
 // (sunSign пересчитывает вызывающий).
 func (s *Store) UpdateUser(ctx context.Context, id int64, name *string, lat, lon *float64, tz, locale *string, birthDate *string, sunSign string) (*model.User, error) {
-	cur, err := s.GetUser(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if name != nil {
-		cur.Name = *name
-	}
-	// Координаты: пока локация не задана, NULL в БД сохраняется, пока не
-	// придут обе координаты (или хотя бы одна — тогда вторая добирается из
-	// текущих значений, 0 для незаданной). PATCH с lat+lon задаёт локацию.
-	var latVal, lonVal any
-	if cur.LocationSet {
-		latVal, lonVal = cur.Latitude, cur.Longitude
-	}
-	if lat != nil || lon != nil {
-		newLat, newLon := cur.Latitude, cur.Longitude
-		if lat != nil {
-			newLat = *lat
-		}
-		if lon != nil {
-			newLon = *lon
-		}
-		cur.Latitude, cur.Longitude = newLat, newLon
-		cur.LocationSet = true
-		latVal, lonVal = newLat, newLon
-	}
-	if tz != nil && *tz != "" {
-		cur.Timezone = *tz
-	}
-	if locale != nil && *locale != "" {
-		cur.Locale = *locale
-	}
-	// при birthDate == nil сохраняем текущий знак, не затирая его NULL-ом;
-	// пустая строка очищает дату (NULL) и солнечный знак.
-	var newSign any = sunSignOrNULL(cur.SunSign)
-	if birthDate != nil {
-		cur.BirthDate = birthDateOrNULL(birthDate)
-		newSign = sunSignOrNULL(sunSign)
-	}
 	row := s.pool.QueryRow(ctx,
-		`UPDATE users SET name = $2, latitude = $3, longitude = $4, timezone = $5, locale = $6, birth_date = $7, sun_sign = $8, updated_at = now()
+		`UPDATE users SET name = COALESCE($2, name),
+		     latitude = CASE WHEN $3::double precision IS NULL AND $4::double precision IS NULL
+		                     THEN latitude ELSE COALESCE($3, latitude, 0) END,
+		     longitude = CASE WHEN $3 IS NULL AND $4 IS NULL
+		                      THEN longitude ELSE COALESCE($4, longitude, 0) END,
+		     timezone = COALESCE(NULLIF($5, ''), timezone),
+		     locale = COALESCE(NULLIF($6, ''), locale),
+		     birth_date = CASE WHEN $7::text IS NULL THEN birth_date ELSE NULLIF($7, '')::date END,
+		     sun_sign = CASE WHEN $7 IS NULL THEN sun_sign WHEN $7 = '' THEN NULL ELSE $8 END,
+		     updated_at = now()
 		 WHERE id = $1
 		 RETURNING `+userCols,
-		id, cur.Name, latVal, lonVal, cur.Timezone, cur.Locale, cur.BirthDate, newSign)
+		id, name, lat, lon, tz, locale, birthDate, sunSignOrNULL(sunSign))
 	return scanUser(row)
 }
 
@@ -264,36 +261,28 @@ func (s *Store) SetNotify(ctx context.Context, id int64, hour *int, webhook *str
 	return err
 }
 
-// DigestState — когда последний раз пользователю уходил дайджест.
-func (s *Store) DigestState(ctx context.Context, id int64) (lastOn string, lastAt time.Time, err error) {
-	var on *string
-	var at *time.Time
-	err = s.pool.QueryRow(ctx,
-		`SELECT last_digest_on, last_digest_at FROM users WHERE id = $1`, id).Scan(&on, &at)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	if on != nil {
-		lastOn = *on
-	}
-	if at != nil {
-		lastAt = *at
-	}
-	return lastOn, lastAt, nil
-}
-
-// MarkDigest — дайджест за местный день отправлен.
-func (s *Store) MarkDigest(ctx context.Context, id int64, localDay string) error {
-	_, err := s.pool.Exec(ctx,
-		`UPDATE users SET last_digest_on = $2, last_digest_at = now() WHERE id = $1`, id, localDay)
-	return err
-}
-
-func (s *Store) InsertObservation(ctx context.Context, userID int64, lat, lon float64, payload []byte) error {
-	_, err := s.pool.Exec(ctx,
-		`INSERT INTO observations (user_id, latitude, longitude, payload) VALUES ($1, $2, $3, $4)`,
-		userID, lat, lon, payload)
-	return err
+// InsertObservationIfDue serializes live snapshot writes across server instances.
+// A zero interval allows an explicit admin snapshot.
+func (s *Store) InsertObservationIfDue(ctx context.Context, userID int64, lat, lon float64, payload []byte, interval time.Duration) (bool, error) {
+	var inserted bool
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		var id int64
+		if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID).Scan(&id); err != nil {
+			return err
+		}
+		// A separate statement sees snapshots committed while waiting for the row lock.
+		tag, err := tx.Exec(ctx, `
+			INSERT INTO observations (user_id, latitude, longitude, payload, observed_at)
+			SELECT $1, $2, $3, $4, statement_timestamp()
+			WHERE $5::bigint <= 0 OR NOT EXISTS (
+				SELECT 1 FROM observations
+				WHERE user_id = $1
+				  AND observed_at > statement_timestamp() - $5::bigint * interval '1 microsecond'
+			)`, id, lat, lon, payload, interval.Microseconds())
+		inserted = tag.RowsAffected() == 1
+		return err
+	})
+	return inserted && err == nil, err
 }
 
 // InsertObservationAt — снапшот с явным observed_at: для backfill истории,
@@ -385,47 +374,6 @@ func (s *Store) ObservationsRange(ctx context.Context, userID int64, from, to ti
 			return nil, err
 		}
 		out = append(out, o)
-	}
-	return out, rows.Err()
-}
-
-// MaxObservedAt — время самого свежего снапшота (водяной знак rollup).
-// Пустая история — нулевое время.
-func (s *Store) MaxObservedAt(ctx context.Context) (time.Time, error) {
-	var t *time.Time
-	err := s.pool.QueryRow(ctx,
-		`SELECT max(observed_at) FROM observations`).Scan(&t)
-	if err != nil {
-		return time.Time{}, err
-	}
-	if t == nil {
-		return time.Time{}, nil
-	}
-	return *t, nil
-}
-
-// UsersWithObservations — пользователи со снапшотами не старше since
-// (нулевое since — все, у кого есть снапшоты вообще). Для rollup-прохода.
-func (s *Store) UsersWithObservations(ctx context.Context, since time.Time) ([]int64, error) {
-	q := `SELECT DISTINCT user_id FROM observations`
-	var args []any
-	if !since.IsZero() {
-		args = append(args, since)
-		q += ` WHERE observed_at >= $1`
-	}
-	q += ` ORDER BY user_id`
-	rows, err := s.pool.Query(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]int64, 0, 8)
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
 	}
 	return out, rows.Err()
 }
@@ -593,10 +541,9 @@ func dayRollupScanDest(r *DayRollup, day *time.Time) []any {
 		&r.DayIndex}
 }
 
-// UpsertDayRollup — идемпотентная запись дневного агрегата: повторная
-// запись того же дня перезаписывает все агрегаты (последний write wins).
-func (s *Store) UpsertDayRollup(ctx context.Context, r DayRollup) error {
-	_, err := s.pool.Exec(ctx,
+// A synthetic backfill after retention may have fewer snapshots than the stored day.
+func upsertDayRollup(ctx context.Context, tx pgx.Tx, r DayRollup) (bool, error) {
+	tag, err := tx.Exec(ctx,
 		`INSERT INTO day_conditions (user_id, local_day, n_obs,
 			temp_mean, temp_min, temp_max,
 			pressure_mean, pressure_min, pressure_max,
@@ -611,14 +558,15 @@ func (s *Store) UpsertDayRollup(ctx context.Context, r DayRollup) error {
 		   humidity_mean = EXCLUDED.humidity_mean, uv_max = EXCLUDED.uv_max, wind_max = EXCLUDED.wind_max,
 		   precip_sum = EXCLUDED.precip_sum, eaqi_mean = EXCLUDED.eaqi_mean, pm25_mean = EXCLUDED.pm25_mean,
 		   pollen_max = EXCLUDED.pollen_max, kp_max = EXCLUDED.kp_max, daylight_h = EXCLUDED.daylight_h,
-		   day_index = EXCLUDED.day_index`,
+		   day_index = EXCLUDED.day_index
+		 WHERE day_conditions.n_obs <= EXCLUDED.n_obs`,
 		r.UserID, r.LocalDay, r.NObs,
 		r.TempMean, r.TempMin, r.TempMax,
 		r.PressureMean, r.PressureMin, r.PressureMax,
 		r.HumidityMean, r.UVMax, r.WindMax,
 		r.PrecipSum, r.EAQIMean, r.PM25Mean,
 		r.PollenMax, r.KpMax, r.DaylightH, r.DayIndex)
-	return err
+	return tag.RowsAffected() > 0, err
 }
 
 // DayRollups — дни пользователя с local_day >= since ("YYYY-MM-DD";
@@ -711,8 +659,8 @@ func (s *Store) TrainingSamples(ctx context.Context, userID int64) ([]TrainSampl
          JOIN LATERAL (
              SELECT o.payload FROM observations o
              WHERE o.user_id=r.user_id
-               AND o.observed_at >= (r.rated_for::timestamp AT TIME ZONE u.timezone)
-               AND o.observed_at < ((r.rated_for+1)::timestamp AT TIME ZONE u.timezone)
+               AND o.observed_at >= (r.rated_for::timestamp AT TIME ZONE psp_observation_timezone(u.timezone))
+               AND o.observed_at < ((r.rated_for+1)::timestamp AT TIME ZONE psp_observation_timezone(u.timezone))
                AND jsonb_typeof(o.payload->'weather')='object'
              ORDER BY o.observed_at DESC LIMIT 1
          ) obs ON true
@@ -775,18 +723,50 @@ func (s *Store) ExportPairs(ctx context.Context, userID int64) ([]ExportPair, er
 	return out, rows.Err()
 }
 
-// PruneObservations — retention сырых снапшотов: старше days удаляются
-// СТРОГО те, вокруг которых нет оценки (они больше не нужны для обучения).
-// Возвращает число удалённых строк.
+// PruneObservations preserves pending aggregates and the local days used for
+// training. A rating submitted tomorrow for today can use features lagged by
+// three days, so the four preceding local days must remain eligible for ratings.
 func (s *Store) PruneObservations(ctx context.Context, days int) (int64, error) {
+	if days <= 0 {
+		return 0, nil
+	}
 	tag, err := s.pool.Exec(ctx,
-		`DELETE FROM observations o
-		 WHERE o.observed_at < now() - make_interval(days => $1)
+		`WITH zones AS MATERIALIZED (
+		     SELECT id, psp_observation_timezone(timezone) AS tz FROM users
+		 ), candidates AS (
+		     SELECT o.id, o.user_id, o.observed_at,
+		            (o.observed_at AT TIME ZONE u.tz)::date AS local_day
+		     FROM observations o JOIN zones u ON u.id = o.user_id
+		     WHERE o.observed_at < now() - make_interval(days => $1)
+		       AND (o.observed_at AT TIME ZONE u.tz)::date <
+		           ((now() - make_interval(days => $1)) AT TIME ZONE u.tz)::date
+		       AND (o.observed_at AT TIME ZONE u.tz)::date < (now() AT TIME ZONE u.tz)::date - 4
+		 )
+		 DELETE FROM observations o USING candidates c
+		 WHERE o.id = c.id
+		   AND EXISTS (
+		       SELECT 1 FROM day_conditions d
+		       WHERE d.user_id = c.user_id AND d.local_day = c.local_day
+		   )
+		   AND NOT EXISTS (
+		       SELECT 1 FROM observation_rollup_pending p
+		       WHERE p.user_id = c.user_id AND p.local_day = c.local_day
+		   )
 		   AND NOT EXISTS (
 		       SELECT 1 FROM ratings r
-		       WHERE r.user_id = o.user_id
-		         AND o.observed_at BETWEEN r.rated_at - interval '24 hours'
-		                                AND r.rated_at + interval '24 hours'
+		       WHERE r.user_id = c.user_id
+		         AND r.rated_for BETWEEN c.local_day AND c.local_day + 3
+		   )
+		   AND NOT EXISTS (
+		       SELECT 1 FROM symptom_diary d
+		       WHERE d.user_id = c.user_id
+		         AND d.local_day BETWEEN c.local_day AND c.local_day + 3
+		   )
+		   AND NOT EXISTS (
+		       SELECT 1 FROM ratings r
+		       WHERE r.user_id = c.user_id
+		         AND r.rated_at BETWEEN c.observed_at - interval '6 hours'
+		                            AND c.observed_at + interval '6 hours'
 		   )`, days)
 	if err != nil {
 		return 0, err

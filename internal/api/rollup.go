@@ -3,10 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log"
 	"math"
-	"sort"
 	"time"
 
 	"psp/internal/model"
@@ -14,46 +12,44 @@ import (
 	"psp/internal/wellbeing"
 )
 
-// rollup.go — дневные rollup-агрегаты условий (таблица day_conditions).
-//
-// Снапшоты наблюдений (каждые ~20 минут) сворачиваются в одну строку на
-// локальный день пользователя: средние/min/max/суммы по блокам Conditions
-// и индекс качества дня, посчитанный из этих агрегатов. Это «дневной ключ»
-// персональных норм: оценки ссылаются на день (ratings.rated_for), а не на
-// ближайший снапшот ±6 ч, а retention сырых observations таблицу не трогает.
-//
-// Первый проход при старте — backfill всей истории (до первого prune-тика),
-// дальше — инкрементально от водяного знака с запасом назад: неполный
-// текущий день каждый тик пересчитывается целиком.
-
-// rollupWindowSlack — насколько раньше водяного знака начинается окно
-// пересчёта: чуть больше суток, чтобы захватить целиком локальный день,
-// к которому тянется хвост истории (плюс сдвиг таймзоны пользователя).
-const rollupWindowSlack = 26 * time.Hour
-
-// RunDailyRollup — фоновый свёртыватель дневных агрегатов.
-// Каждый тик обрабатывает пользователей со свежими снапшотами; водяной
-// знак хранится в памяти сервера и стартует с нуля → первый проход
-// пересчитывает ВСЕ дни всех пользователей с наблюдениями (backfill).
-func (s *Server) RunDailyRollup(ctx context.Context, tick time.Duration) {
+// RunObservationMaintenance сворачивает локальные дни и удаляет старые снимки.
+func (s *Server) RunObservationMaintenance(ctx context.Context, tick time.Duration) {
 	if tick <= 0 {
 		return
 	}
-	// первый проход сразу при старте — не ждём первого тика
 	s.rollupPass(ctx)
-	t := time.NewTicker(tick)
-	defer t.Stop()
+	rollupTicker := time.NewTicker(tick)
+	defer rollupTicker.Stop()
+
+	var pruneTicks <-chan time.Time
+	if s.cfg.RetentionDays > 0 {
+		s.pruneObservations(ctx)
+		pruneTicker := time.NewTicker(24 * time.Hour)
+		defer pruneTicker.Stop()
+		pruneTicks = pruneTicker.C
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-rollupTicker.C:
 			s.rollupPass(ctx)
+		case <-pruneTicks:
+			s.pruneObservations(ctx)
 		}
 	}
 }
 
-// rollupPass — один проход свёртки. Паника прохода не убивает тикер.
+func (s *Server) pruneObservations(ctx context.Context) {
+	n, err := s.store.PruneObservations(ctx, s.cfg.RetentionDays)
+	if err != nil {
+		log.Printf("retention: %v", err)
+	} else if n > 0 {
+		log.Printf("retention: pruned %d stale observations", n)
+	}
+}
+
+// rollupPass читает постоянную очередь дат, в том числе даты исторических снимков.
 func (s *Server) rollupPass(ctx context.Context) {
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -61,132 +57,31 @@ func (s *Server) rollupPass(ctx context.Context) {
 		}
 	}()
 
-	start := time.Now().UTC()
-	s.rollupMu.Lock()
-	mark := s.rollupMark
-	s.rollupMu.Unlock()
-	backfill := mark.IsZero()
-
-	// кого пересчитывать: при backfill — все с наблюдениями,
-	// дальше — только те, у кого есть снапшоты с прошлого прохода
-	users, err := s.store.UsersWithObservations(ctx, mark)
+	pending, err := s.store.PendingRollupDays(ctx)
 	if err != nil {
-		log.Printf("rollup: users: %v", err)
+		log.Printf("rollup: pending days: %v", err)
 		return
 	}
-
-	// окно снапшотов: при backfill — вся история, иначе хвост за водяным
-	// знаком — неполные дни пересчитываются целиком каждый тик
-	winFrom := time.Time{}
-	if !backfill {
-		winFrom = mark.Add(-rollupWindowSlack)
-	}
-
-	var days, written int
-	for _, uid := range users {
+	var written int
+	for _, day := range pending {
 		if ctx.Err() != nil {
 			return
 		}
-		d, w := s.rollupUser(ctx, uid, winFrom, start)
-		days += d
-		written += w
-	}
-
-	// водяной знак: не раньше начала прохода (вставленное во время прохода
-	// увидим в следующий раз) и не позже самого свежего снапшота
-	newMark := start
-	if mx, merr := s.store.MaxObservedAt(ctx); merr == nil && mx.After(newMark) {
-		newMark = mx
-	}
-	s.rollupMu.Lock()
-	s.rollupMark = newMark
-	s.rollupMu.Unlock()
-
-	if backfill || days > 0 {
-		mode := "incremental"
-		if backfill {
-			mode = "backfill"
-		}
-		log.Printf("rollup: pass done (%s): users=%d days=%d changed=%d", mode, len(users), days, written)
-	}
-}
-
-// rollupUser — свернуть снапшоты одного пользователя в окне [winFrom, now)
-// по его локальным дням. Возвращает (дней посчитано, дней записано).
-// Неизменённые дни не трогают БД и лог (сравнение с записанным rollup).
-func (s *Server) rollupUser(ctx context.Context, userID int64, winFrom, now time.Time) (days, written int) {
-	u, err := s.store.GetUser(ctx, userID)
-	if err != nil {
-		if !errors.Is(err, store.ErrNotFound) {
-			log.Printf("rollup: user %d: %v", userID, err)
-		}
-		return 0, 0
-	}
-	// Первый день окна тоже пересчитываем целиком, иначе пропадут утренние наблюдения.
-	loc := userLocation(u.Timezone)
-	if !winFrom.IsZero() {
-		d := winFrom.In(loc)
-		winFrom = time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, loc)
-	}
-	obs, err := s.store.ObservationsRange(ctx, userID, winFrom, now)
-	if err != nil {
-		log.Printf("rollup: user %d observations: %v", userID, err)
-		return 0, 0
-	}
-	if len(obs) == 0 {
-		return 0, 0
-	}
-
-	byDay := groupByLocalDay(obs, loc)
-	dayList := make([]string, 0, len(byDay))
-	for d := range byDay {
-		dayList = append(dayList, d)
-	}
-	sort.Strings(dayList)
-
-	// уже записанные дни — пропускаем пересчёт неизменённых
-	existing := make(map[string]store.DayRollup, len(dayList))
-	since := ""
-	if !winFrom.IsZero() {
-		since = winFrom.In(loc).Format("2006-01-02")
-	}
-	if list, lerr := s.store.DayRollups(ctx, userID, since); lerr == nil {
-		for _, r := range list {
-			existing[r.LocalDay] = r
-		}
-	} else {
-		log.Printf("rollup: user %d existing days: %v", userID, lerr)
-	}
-
-	for _, day := range dayList {
-		r := aggregateDay(userID, day, byDay[day])
-		days++
-		if prev, ok := existing[day]; ok && rollupEqual(prev, r) {
+		date := day.LocalDay.Format(time.DateOnly)
+		changed, err := s.store.RollupPendingDay(ctx, day, func(obs []store.Observation) store.DayRollup {
+			return aggregateDay(day.UserID, date, obs)
+		})
+		if err != nil {
+			log.Printf("rollup: user %d day %s: %v", day.UserID, date, err)
 			continue
 		}
-		if uerr := s.store.UpsertDayRollup(ctx, r); uerr != nil {
-			log.Printf("rollup: user %d day %s: %v", userID, day, uerr)
-			continue
+		if changed {
+			written++
 		}
-		written++
-		idx := -1
-		if r.DayIndex != nil {
-			idx = *r.DayIndex
-		}
-		log.Printf("rollup: user %d day %s (n=%d, idx=%d)", userID, day, r.NObs, idx)
 	}
-	return days, written
-}
-
-// groupByLocalDay — снапшоты по календарным дням в таймзоне пользователя.
-// Снапшоты идут по возрастанию времени — порядок внутри дня сохраняется.
-func groupByLocalDay(obs []store.Observation, loc *time.Location) map[string][]store.Observation {
-	byDay := make(map[string][]store.Observation)
-	for _, o := range obs {
-		d := o.ObservedAt.In(loc).Format("2006-01-02")
-		byDay[d] = append(byDay[d], o)
+	if len(pending) > 0 {
+		log.Printf("rollup: pass done: pending=%d changed=%d", len(pending), written)
 	}
-	return byDay
 }
 
 // aggregateDay — чистая свёртка снапшотов одного локального дня в DayRollup.
@@ -405,27 +300,4 @@ func dayIndexFromRollup(r *store.DayRollup, climate *model.ClimateNormals, dayli
 		SpaceWeather: sw,
 		Climate:      climate,
 	})
-}
-
-// rollupEqual — одинаков ли записанный день свежепосчитанному:
-// пропуск неизменённых дней — тихий лог и меньше записей в БД.
-func rollupEqual(a, b store.DayRollup) bool {
-	if a.UserID != b.UserID || a.LocalDay != b.LocalDay || a.NObs != b.NObs {
-		return false
-	}
-	for _, f := range [][2]float64{
-		{a.TempMean, b.TempMean}, {a.TempMin, b.TempMin}, {a.TempMax, b.TempMax},
-		{a.PressureMean, b.PressureMean}, {a.PressureMin, b.PressureMin}, {a.PressureMax, b.PressureMax},
-		{a.HumidityMean, b.HumidityMean}, {a.UVMax, b.UVMax}, {a.WindMax, b.WindMax},
-		{a.PrecipSum, b.PrecipSum}, {a.EAQIMean, b.EAQIMean}, {a.PM25Mean, b.PM25Mean},
-		{a.PollenMax, b.PollenMax}, {a.KpMax, b.KpMax}, {a.DaylightH, b.DaylightH},
-	} {
-		if f[0] != f[1] {
-			return false
-		}
-	}
-	if (a.DayIndex == nil) != (b.DayIndex == nil) {
-		return false
-	}
-	return a.DayIndex == nil || *a.DayIndex == *b.DayIndex
 }

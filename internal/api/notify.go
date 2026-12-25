@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"psp/internal/model"
@@ -97,8 +96,7 @@ func (s *Server) notifyInput(w http.ResponseWriter, r *http.Request, u *model.Us
 		if p != nil {
 			web := strings.TrimSpace(*p)
 			if web != "" {
-				pu, perr := url.Parse(web)
-				if perr != nil || pu.Host == "" || (pu.Scheme != "http" && pu.Scheme != "https") {
+				if !validWebhookURL(web) {
 					s.failUser(w, r, u, http.StatusBadRequest, "webhook_invalid")
 					return nil, nil, false
 				}
@@ -109,9 +107,15 @@ func (s *Server) notifyInput(w http.ResponseWriter, r *http.Request, u *model.Us
 
 	// Включение дайджеста (hour явно задан не-null) требует webhook —
 	// либо нового из этого запроса, либо уже сохранённого у пользователя.
-	if hourPresent && hour != nil && (webhook == nil || *webhook == "") {
-		s.failUser(w, r, u, http.StatusBadRequest, "webhook_required")
-		return nil, nil, false
+	if hourPresent && hour != nil {
+		if webhook == nil || *webhook == "" {
+			s.failUser(w, r, u, http.StatusBadRequest, "webhook_required")
+			return nil, nil, false
+		}
+		if !validWebhookURL(*webhook) {
+			s.failUser(w, r, u, http.StatusBadRequest, "webhook_invalid")
+			return nil, nil, false
+		}
 	}
 
 	return hour, webhook, true

@@ -138,65 +138,6 @@ func TestAggregateDayNoWeather(t *testing.T) {
 	}
 }
 
-// TestGroupByLocalDay — снапшоты делятся по календарным дням в таймзоне
-// пользователя, а не по UTC: 21:30Z — ещё вчерашний вечер в Риге,
-// 23:30Z — уже завтра.
-func TestGroupByLocalDay(t *testing.T) {
-	loc := userLocation("Europe/Riga") // декабрь: UTC+2
-	obs := []store.Observation{
-		obsAt(time.Date(2026, 12, 8, 21, 30, 0, 0, time.UTC), &model.Conditions{}),
-		obsAt(time.Date(2026, 12, 8, 23, 30, 0, 0, time.UTC), &model.Conditions{}),
-	}
-
-	byDay := groupByLocalDay(obs, loc)
-	if len(byDay) != 2 || len(byDay["2026-12-08"]) != 1 || len(byDay["2026-12-09"]) != 1 {
-		t.Fatalf("Riga days: %s", dayKeys(byDay))
-	}
-
-	byDayUTC := groupByLocalDay(obs, time.UTC)
-	if len(byDayUTC) != 1 || len(byDayUTC["2026-12-08"]) != 2 {
-		t.Fatalf("UTC days: %s", dayKeys(byDayUTC))
-	}
-}
-
-func dayKeys(m map[string][]store.Observation) string {
-	keys := ""
-	for k, v := range m {
-		keys += k + ":" + string(rune('0'+len(v))) + " "
-	}
-	return keys
-}
-
-// TestRollupEqual — пропуск неизменённых дней: равенство по всем полям.
-func TestRollupEqual(t *testing.T) {
-	idx := 79
-	a := store.DayRollup{
-		UserID: 7, LocalDay: "2026-12-08", NObs: 72,
-		TempMean: 12, TempMin: 9, TempMax: 15,
-		PressureMean: 1015, PressureMin: 1009, PressureMax: 1020,
-		HumidityMean: 65, UVMax: 6, WindMax: 20, PrecipSum: 1,
-		EAQIMean: 30, PM25Mean: 20, PollenMax: 50, KpMax: 4, DaylightH: 8,
-		DayIndex: &idx,
-	}
-	b := a
-	if !rollupEqual(a, b) {
-		t.Fatal("identical rollups must be equal")
-	}
-
-	mut := func(f func(*store.DayRollup)) {
-		c := a
-		f(&c)
-		if rollupEqual(a, c) {
-			t.Fatal("mutated rollup must not be equal")
-		}
-	}
-	mut(func(c *store.DayRollup) { c.NObs = 71 })
-	mut(func(c *store.DayRollup) { c.TempMin = 9.5 })
-	mut(func(c *store.DayRollup) { c.PrecipSum = 1.1 })
-	mut(func(c *store.DayRollup) { c.DayIndex = nil })
-	mut(func(c *store.DayRollup) { other := 81; c.DayIndex = &other })
-}
-
 func TestRollupDailyInputs(t *testing.T) {
 	c := &model.Conditions{Weather: &model.Weather{Temperature: 16, PressureMSL: 1013, DaylightSeconds: 36000, Humidity: 55, HumidityMean: 80, WindMax: 45, UVMax: 9, PrecipSum: 5}, AirQuality: &model.AirQuality{DayEAQI: 60, DayPM25: 45, DayPollenMax: 70}}
 	now := time.Now()

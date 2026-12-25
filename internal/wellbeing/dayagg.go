@@ -78,8 +78,7 @@ func AggFromConditions(c *model.Conditions) DayAgg {
 
 // AggFromForecastDay — дневной агрегат из прогноза «завтра»
 // (прогнозный вектор для ml_delta). Дневные min/max берутся напрямую.
-// Влажность в дневном прогнозе недоступна — нейтральные 50%
-// (humidity_dev = 0, фича не шумит).
+// При отсутствии влажности используется нейтральное значение 50%.
 func AggFromForecastDay(f *model.ForecastDay) DayAgg {
 	var a DayAgg
 	if f == nil {
@@ -100,9 +99,13 @@ func AggFromForecastDay(f *model.ForecastDay) DayAgg {
 		a.PM25 = f.AQForecast.PM25
 		a.Pollen = f.AQForecast.PollenSum
 	}
-	a.Kp = f.KpAssumed
-	if a.Humidity == 0 {
-		a.Humidity = 50 // влажность в прогнозе недоступна — нейтральные 50%
+	kp, known := f.ForecastKp()
+	if !known {
+		kp = neutralKp
+	}
+	a.Kp = kp
+	if a.Humidity <= 0 {
+		a.Humidity = neutralHumidity
 	}
 	return a
 }

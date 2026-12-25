@@ -50,10 +50,7 @@ func main() {
 	go apiServer.RunSnapshotter(snapCtx, cfg.SnapshotPoll)
 	// утренние дайджесты: тикер проверяет местное время каждого пользователя
 	go apiServer.RunDigest(snapCtx, cfg.DigestTick)
-	// дневные rollup-агрегаты: снапшоты сворачиваются в day_conditions по
-	// локальным дням; первый проход (backfill) идёт сразу при старте —
-	// до первого retention-прохода сырых снапшотов
-	go apiServer.RunDailyRollup(snapCtx, time.Hour)
+	go apiServer.RunObservationMaintenance(snapCtx, time.Hour)
 	if cfg.FIRMSKey != "" {
 		log.Printf("fires source enabled (NASA FIRMS)")
 	}
@@ -73,33 +70,6 @@ func main() {
 			log.Printf("pprof listening on %s", cfg.PprofAddr)
 			if err := http.ListenAndServe(cfg.PprofAddr, nil); err != nil {
 				log.Printf("pprof server: %v", err)
-			}
-		}()
-	}
-
-	// retention: сырые снапшоты старше RetentionDays без оценки рядом — удаляются
-	if cfg.RetentionDays > 0 {
-		go func() {
-			prune := func() {
-				n, err := st.PruneObservations(snapCtx, cfg.RetentionDays)
-				if err != nil {
-					log.Printf("retention: %v", err)
-					return
-				}
-				if n > 0 {
-					log.Printf("retention: pruned %d stale observations", n)
-				}
-			}
-			prune()
-			t := time.NewTicker(24 * time.Hour)
-			defer t.Stop()
-			for {
-				select {
-				case <-snapCtx.Done():
-					return
-				case <-t.C:
-					prune()
-				}
 			}
 		}()
 	}

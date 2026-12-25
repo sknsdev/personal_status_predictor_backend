@@ -336,6 +336,11 @@ type ForecastDay struct {
 	Astro      *Astro    `json:"astro,omitempty"` // астро-снапшот полудня завтрашнего дня
 }
 
+// ForecastKp reports Kp predicted for the target day.
+func (f ForecastDay) ForecastKp() (float64, bool) {
+	return f.KpAssumed, f.KpSource == "forecast" && f.KpAssumed >= 0 && f.KpAssumed <= 9
+}
+
 // ForecastRange is the min and max score across comparable weather models.
 type ForecastRange struct {
 	Min float64 `json:"min"`

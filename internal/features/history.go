@@ -41,8 +41,8 @@ func Forecast(f *model.ForecastDay) map[string]float64 {
 	if f.StormLevel != nil {
 		v["geomagnetic_g"] = float64(*f.StormLevel)
 	}
-	if f.KpSource == "forecast" {
-		v["kp"] = f.KpAssumed
+	if kp, known := f.ForecastKp(); known {
+		v["kp"] = kp
 	}
 	return v
 }

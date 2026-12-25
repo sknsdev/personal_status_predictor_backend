@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"psp/internal/astro"
 	"psp/internal/config"
 	"psp/internal/model"
 )
@@ -17,7 +18,9 @@ func TestWeeklyForecastDatesAndAirCoverage(t *testing.T) {
 	a := NewAggregator(config.Config{
 		HTTPTimeout: time.Second, ForecastTTL: time.Hour, GridStep: 0.1,
 	})
-	today := time.Now().UTC().Truncate(24 * time.Hour)
+	const offset = 9 * 3600
+	loc := time.FixedZone("fixture-local", offset)
+	today := time.Now().In(loc)
 	dates := make([]string, planningDays+1)
 	var temps []float64
 	for i := range dates {
@@ -31,14 +34,14 @@ func TestWeeklyForecastDatesAndAirCoverage(t *testing.T) {
 			if r.URL.Query().Get("forecast_days") != "8" {
 				t.Error("expected eight provider dates, including today")
 			}
-			payload = map[string]any{"timezone": "UTC", "daily": map[string]any{
+			payload = map[string]any{"timezone": loc.String(), "utc_offset_seconds": offset, "daily": map[string]any{
 				"time": dates, "temperature_2m_max": temps, "temperature_2m_min": temps,
 			}}
 		case r.URL.Host == "air-quality-api.open-meteo.com":
 			if r.URL.Query().Get("forecast_days") != "7" {
 				t.Error("expected seven provider dates for air quality")
 			}
-			payload = map[string]any{"timezone": "UTC", "hourly": map[string]any{
+			payload = map[string]any{"timezone": loc.String(), "utc_offset_seconds": offset, "hourly": map[string]any{
 				"time":         []string{dates[1] + "T12:00", dates[2] + "T12:00"},
 				"european_aqi": []any{40, nil},
 			}}
@@ -57,6 +60,11 @@ func TestWeeklyForecastDatesAndAirCoverage(t *testing.T) {
 	}
 	if len(week) != planningDays || tomorrow.ForecastWeather.Date != dates[1] || tomorrow.AQForecast == nil || tomorrow.Astro == nil {
 		t.Fatalf("unexpected tomorrow or week: %+v %+v", tomorrow, week)
+	}
+	target := today.AddDate(0, 0, 1)
+	noon := time.Date(target.Year(), target.Month(), target.Day(), 12, 0, 0, 0, loc)
+	if expected := astro.Compute(noon.UTC()); tomorrow.Astro.MoonIllumination != expected.MoonIllumination {
+		t.Fatal("tomorrow's ephemeris should use local noon")
 	}
 	for i, entry := range week {
 		if entry.Date != dates[i+1] || entry.DayIndex == nil || entry.Plan == nil || entry.Stale {

@@ -110,13 +110,9 @@ func (s *Server) backfillCore(ctx context.Context, u *model.User, days int) ([]s
 	loc := userLocation(u.Timezone)
 	day0 := time.Now().In(loc).AddDate(0, 0, -days)
 	from := time.Date(day0.Year(), day0.Month(), day0.Day(), 0, 0, 0, 0, loc)
-	existing, err := s.store.History(ctx, u.ID, from, time.Time{}, 1000)
+	covered, err := s.store.ObservationDays(ctx, u.ID, from)
 	if err != nil {
 		return nil, false, err
-	}
-	covered := make(map[string]bool, len(existing))
-	for _, o := range existing {
-		covered[o.ObservedAt.In(loc).Format("2006-01-02")] = true
 	}
 
 	// погода и качество воздуха за прошлые дни — параллельно
@@ -172,11 +168,14 @@ func (s *Server) backfillCore(ctx context.Context, u *model.User, days int) ([]s
 			continue
 		}
 		observedAt := localNoonUTC(dw.Date, loc)
-		if ierr := s.store.InsertObservationAt(ctx, u.ID, u.Latitude, u.Longitude, observedAt, payload); ierr != nil {
+		inserted, ierr := s.store.InsertMissingObservationAt(ctx, u.ID, u.Latitude, u.Longitude, observedAt, payload)
+		if ierr != nil {
 			logSnapshotErr(u.ID, ierr)
 			continue
 		}
-		written = append(written, dw.Date)
+		if inserted {
+			written = append(written, dw.Date)
+		}
 	}
 	if len(written) > 0 {
 		s.featureCache.invalidate(u.ID)

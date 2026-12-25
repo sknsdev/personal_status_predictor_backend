@@ -12,16 +12,15 @@ info:
     ### Аутентификация
     Все маршруты `/users/{id}/...` требуют персональный токен:
     `Authorization: Bearer <api_token>` или `X-API-Key: <api_token>`.
-    Токен выдаётся при `POST /api/v1/users` и при `POST /users/{id}/token/reset`
-    (в остальных ответах скрыт). Чужой `{id}` → `403 forbidden`.
-    Публичны только координатные запросы (`lat`+`lon`), `/healthz`, `/metrics`,
-    `/openapi.yaml`, `/docs`, `/api/v1/i18n`, `/api/v1/config` — их защищает rate limit
-    (token bucket, `429 rate_limited`).
+    Персональный токен возвращают создание пользователя, вход по паролю,
+    успешный OAuth poll и перевыпуск токена. Чужой `{id}` даёт `403 forbidden`.
+    Операции без токена отмечены отдельно. При исчерпании лимита запросов
+    сервер отвечает `429 rate_limited`.
 
     ### Админ-API
     Маршруты `/api/v1/admin/*` существуют только при заданном на сервере
-    `PSP_ADMIN_TOKEN`; авторизация — заголовок `X-Admin-Token`
-    (или `Authorization: Bearer <admin_token>`).
+    `PSP_ADMIN_TOKEN`. Передайте его в заголовке `X-Admin-Token`,
+    `Authorization: Bearer` или `X-API-Key`.
 
     ### Ошибки и локализация
     Единый формат ошибки: `{"error":{"code":"...","message":"..."}}`.
@@ -415,7 +414,7 @@ paths:
                 value: { value: 62, rated_at: "2026-12-05T21:30:00Z" }
       responses:
         "201":
-          description: Оценка записана (и соединена с ближайшим снапшотом условий ±24 ч)
+          description: Оценка записана за указанную местную дату.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Rating" }
@@ -1054,12 +1053,27 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
 
+  /api/v1/admin/info:
+    get:
+      operationId: adminInfo
+      summary: Конфигурация инстанса и доступность БД
+      tags: [Admin]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
+      responses:
+        "200":
+          description: Конфигурация без секретов, включая db_ok
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminInfo" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
   /api/v1/admin/stats:
     get:
       operationId: adminStats
       summary: Счётчики инстанса (админ)
       tags: [Admin]
-      security: [{ adminToken: [] }]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
       responses:
         "200":
           description: Статистика
@@ -1074,7 +1088,7 @@ paths:
       operationId: adminListUsers
       summary: Все пользователи с агрегатами (админ)
       tags: [Admin]
-      security: [{ adminToken: [] }]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
       responses:
         "200":
           description: Список пользователей (токены скрыты)
@@ -1083,15 +1097,40 @@ paths:
               schema: { $ref: "#/components/schemas/AdminUserList" }
         "401":
           $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: adminCreateUser
+      summary: Создать пользователя
+      tags: [Admin]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminUserCreate" }
+      responses:
+        "201":
+          description: Пользователь с новым api_token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminCreatedUser" }
+        "400":
+          description: "Некорректные данные (invalid_json, name_required, invalid_coords, birth_date_invalid, email_required, email_invalid, password_required, password_too_short, password_too_long)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/EmailTaken"
 
   /api/v1/admin/users/{id}:
     get:
       operationId: adminGetUser
       summary: Карточка пользователя с агрегатами (админ)
       tags: [Admin]
-      security: [{ adminToken: [] }]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
       parameters:
-        - $ref: "#/components/parameters/UserId"
+        - $ref: "#/components/parameters/AdminUserId"
       responses:
         "200":
           description: Пользователь с агрегатами (токен скрыт)
@@ -1102,13 +1141,39 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: adminPatchUser
+      summary: Изменить поля пользователя
+      tags: [Admin]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/AdminUserId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminUserPatch" }
+      responses:
+        "200":
+          description: Обновлённый пользователь
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminUser" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/EmailTaken"
     delete:
       operationId: adminDeleteUser
       summary: Удаление пользователя (каскад, админ)
       tags: [Admin]
-      security: [{ adminToken: [] }]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
       parameters:
-        - $ref: "#/components/parameters/UserId"
+        - $ref: "#/components/parameters/AdminUserId"
       responses:
         "200":
           description: Удалён
@@ -1130,9 +1195,9 @@ paths:
       summary: Перевыпуск токена пользователя (админ)
       description: Новый токен показывается один раз — как в пользовательском маршруте.
       tags: [Admin]
-      security: [{ adminToken: [] }]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
       parameters:
-        - $ref: "#/components/parameters/UserId"
+        - $ref: "#/components/parameters/AdminUserId"
       responses:
         "200":
           description: Новый токен
@@ -1149,9 +1214,9 @@ paths:
       operationId: adminSetNotify
       summary: Настройки дайджеста пользователя (админ)
       tags: [Admin]
-      security: [{ adminToken: [] }]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
       parameters:
-        - $ref: "#/components/parameters/UserId"
+        - $ref: "#/components/parameters/AdminUserId"
       requestBody:
         required: true
         content:
@@ -1162,7 +1227,7 @@ paths:
           description: Обновлённые настройки (токен скрыт)
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/User" }
+              schema: { $ref: "#/components/schemas/AdminUser" }
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1170,14 +1235,74 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/v1/admin/users/{id}/password:
+    post:
+      operationId: adminSetPassword
+      summary: Задать новый пароль пользователя
+      tags: [Admin]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/AdminUserId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminPasswordSetInput" }
+      responses:
+        "200":
+          description: Пользователь с has_password=true
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminUser" }
+        "400":
+          description: "Некорректный запрос (invalid_id, invalid_json, password_required, password_too_short, password_too_long)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/admin/users/{id}/oauth/{provider}/unlink:
+    post:
+      operationId: adminUnlinkOAuth
+      summary: Отвязать OAuth-провайдера от пользователя
+      tags: [Admin]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/AdminUserId"
+        - name: provider
+          in: path
+          required: true
+          schema: { type: string, enum: [yandex, vk, google] }
+      responses:
+        "200":
+          description: Пользователь с обновлённым списком oauth_providers
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminUser" }
+        "400":
+          description: "Некорректный запрос (invalid_id, oauth_provider_unknown, oauth_unlink_last_method)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: "Пользователь не найден или провайдер не привязан (user_not_found, oauth_not_linked)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
   /api/v1/admin/users/{id}/backfill:
     post:
       operationId: adminBackfill
       summary: Заполнение истории прошедшими днями (админ)
       tags: [Admin]
-      security: [{ adminToken: [] }]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
       parameters:
-        - $ref: "#/components/parameters/UserId"
+        - $ref: "#/components/parameters/AdminUserId"
         - name: days
           in: query
           schema: { type: integer, default: 30, minimum: 1, maximum: 92 }
@@ -1201,9 +1326,9 @@ paths:
       operationId: adminSnapshotUser
       summary: Принудительный снапшот сейчас, без дедупликации (админ)
       tags: [Admin]
-      security: [{ adminToken: [] }]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
       parameters:
-        - $ref: "#/components/parameters/UserId"
+        - $ref: "#/components/parameters/AdminUserId"
       responses:
         "200":
           description: Снапшот записан
@@ -1226,9 +1351,9 @@ paths:
       operationId: adminUserConditions
       summary: Живые условия пользователя, только чтение (админ)
       tags: [Admin]
-      security: [{ adminToken: [] }]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
       parameters:
-        - $ref: "#/components/parameters/UserId"
+        - $ref: "#/components/parameters/AdminUserId"
       responses:
         "200":
           description: Условия
@@ -1245,9 +1370,9 @@ paths:
       operationId: adminUserRatings
       summary: Оценки пользователя (админ)
       tags: [Admin]
-      security: [{ adminToken: [] }]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
       parameters:
-        - $ref: "#/components/parameters/UserId"
+        - $ref: "#/components/parameters/AdminUserId"
         - name: limit
           in: query
           schema: { type: integer, default: 100, minimum: 1, maximum: 1000 }
@@ -1259,17 +1384,78 @@ paths:
               schema: { $ref: "#/components/schemas/RatingList" }
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+    post:
+      operationId: adminCreateRating
+      summary: Записать или заменить оценку пользователя
+      description: Повторная оценка за тот же местный день подачи заменяет предыдущую.
+      tags: [Admin]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/AdminUserId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminRatingInput" }
+      responses:
+        "201":
+          description: Записанная оценка
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Rating" }
+        "400":
+          description: "Некорректный запрос (invalid_id, invalid_json, value_range, rated_at_invalid, rated_for_invalid)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+
+  /api/v1/admin/users/{id}/ratings/{ratingID}:
+    delete:
+      operationId: adminDeleteRating
+      summary: Удалить оценку пользователя
+      tags: [Admin]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/AdminUserId"
+        - name: ratingID
+          in: path
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        "200":
+          description: Оценка удалена
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted, user_id]
+                properties:
+                  deleted: { type: integer, format: int64 }
+                  user_id: { type: integer, format: int64 }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: "Оценка не найдена у указанного пользователя (rating_not_found)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
 
   /api/v1/admin/users/{id}/history:
     get:
       operationId: adminUserHistory
       summary: Снимки условий из истории (админ)
       tags: [Admin]
-      security: [{ adminToken: [] }]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
       parameters:
-        - $ref: "#/components/parameters/UserId"
+        - $ref: "#/components/parameters/AdminUserId"
         - name: limit
           in: query
           schema: { type: integer, default: 100, minimum: 1, maximum: 1000 }
@@ -1289,9 +1475,9 @@ paths:
       operationId: adminUserForecast
       summary: Прогноз самочувствия на завтра (админ)
       tags: [Admin]
-      security: [{ adminToken: [] }]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
       parameters:
-        - $ref: "#/components/parameters/UserId"
+        - $ref: "#/components/parameters/AdminUserId"
       responses:
         "200":
           description: Прогноз
@@ -1310,7 +1496,7 @@ paths:
       operationId: adminSnapshotAll
       summary: Принудительный проход снапшоттера по всем (админ)
       tags: [Admin]
-      security: [{ adminToken: [] }]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
       responses:
         "200":
           description: Число записанных снапшотов
@@ -1330,7 +1516,7 @@ paths:
       summary: Retention вручную — удалить старые снапшоты без оценок (админ)
       description: "days по умолчанию = PSP_RETENTION_DAYS"
       tags: [Admin]
-      security: [{ adminToken: [] }]
+      security: [{ adminToken: [] }, { adminBearerAuth: [] }, { adminAPIKeyAuth: [] }]
       parameters:
         - name: days
           in: query
@@ -1366,7 +1552,16 @@ components:
       type: apiKey
       in: header
       name: X-Admin-Token
-      description: "X-Admin-Token: <admin_token> (PSP_ADMIN_TOKEN; работает и Bearer)"
+      description: "X-Admin-Token: <admin_token> (PSP_ADMIN_TOKEN)"
+    adminBearerAuth:
+      type: http
+      scheme: bearer
+      description: "Authorization: Bearer <admin_token> (PSP_ADMIN_TOKEN)"
+    adminAPIKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: "X-API-Key: <admin_token> (PSP_ADMIN_TOKEN)"
 
   parameters:
     UserId:
@@ -1375,6 +1570,12 @@ components:
       required: true
       schema: { type: integer, format: int64, minimum: 1 }
       description: ID пользователя (совпадает с владельцем токена, иначе 403)
+    AdminUserId:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, format: int64, minimum: 1 }
+      description: ID пользователя
 
   responses:
     BadRequest:
@@ -1397,8 +1598,17 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
+    EmailTaken:
+      description: "Email уже занят (email_taken)"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
     TooManyRequests:
       description: "Rate limit исчерпан (rate_limited)"
+      headers:
+        Retry-After:
+          description: "Число секунд до следующей попытки"
+          schema: { type: integer, minimum: 1 }
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
@@ -1465,7 +1675,7 @@ components:
         locale: { type: string, description: "язык сообщений API (en/ru)" }
         api_token:
           type: string
-          description: Только в ответах POST /users и POST /users/{id}/token/reset
+          description: Токен возвращается при создании пользователя и успешном входе
           readOnly: true
         notify_hour:
           type: [integer, "null"]
@@ -1484,8 +1694,9 @@ components:
 
     TokenResetResponse:
       type: object
+      required: [user_id, api_token]
       properties:
-        user_id: { type: integer, format: int64 }
+        user_id: { type: string, pattern: '^[0-9]+$' }
         api_token: { type: string }
 
     Checklist:
@@ -1580,7 +1791,8 @@ components:
         value: { type: integer, minimum: 0, maximum: 100 }
         note: { type: string }
         rated_at: { type: string, format: date-time }
-        rated_on: { type: string, description: "YYYY-MM-DD в таймзоне пользователя" }
+        rated_on: { type: string, format: date, description: Местный день подачи оценки }
+        rated_for: { type: string, format: date, description: "Местный день, к которому относится оценка" }
 
     RatingList:
       type: object
@@ -2153,7 +2365,7 @@ components:
           description: Местный час дайджеста; null = выключить
         webhook_url:
           type: [string, "null"]
-          description: http(s)-адрес; null или "" = очистить
+          description: Публичный HTTP(S)-адрес без логина и пароля. null или пустая строка очищает адрес. Сервер не следует перенаправлениям.
 
     BackfillResponse:
       type: object
@@ -2230,6 +2442,49 @@ components:
         default: { type: string }
         catalog: { $ref: "#/components/schemas/I18nCatalog" }
 
+    AdminInfo:
+      type: object
+      required:
+        - time
+        - public_url
+        - oauth_enabled
+        - firms_enabled
+        - openaq_enabled
+        - retention_days
+        - backfill_max_days
+        - rate_rps
+        - rate_burst
+        - climate_years
+        - snapshot_interval
+        - snapshot_poll
+        - snapshot_workers
+        - seismic_radius_km
+        - fire_radius_km
+        - fire_limit
+        - openaq_radius_m
+        - db_ok
+      properties:
+        time: { type: string, format: date-time }
+        public_url: { type: string }
+        oauth_enabled:
+          type: array
+          items: { type: string, enum: [yandex, vk, google] }
+        firms_enabled: { type: boolean }
+        openaq_enabled: { type: boolean }
+        retention_days: { type: integer }
+        backfill_max_days: { type: integer }
+        rate_rps: { type: number }
+        rate_burst: { type: integer }
+        climate_years: { type: integer }
+        snapshot_interval: { type: string, example: 15m0s }
+        snapshot_poll: { type: string, example: 5m0s }
+        snapshot_workers: { type: integer }
+        seismic_radius_km: { type: number }
+        fire_radius_km: { type: number }
+        fire_limit: { type: integer }
+        openaq_radius_m: { type: integer }
+        db_ok: { type: boolean }
+
     AdminStats:
       type: object
       required: [users, observations, ratings]
@@ -2239,14 +2494,46 @@ components:
         ratings: { type: integer }
         last_observation_at: { type: string, format: date-time, nullable: true }
 
+    AdminUser:
+      type: object
+      required: [id, name, latitude, longitude, timezone, locale, location_set, has_password, oauth_providers, created_at, updated_at]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        email: { type: string, format: email }
+        latitude: { type: [number, "null"], description: null при location_set=false }
+        longitude: { type: [number, "null"], description: null при location_set=false }
+        timezone: { type: string, example: Europe/Moscow }
+        locale: { type: string, enum: [en, ru] }
+        location_set: { type: boolean }
+        birth_date: { type: string, format: date }
+        sun_sign: { type: string }
+        notify_hour: { type: integer, minimum: 0, maximum: 23 }
+        webhook_url: { type: string }
+        has_password: { type: boolean }
+        oauth_providers:
+          type: array
+          items: { type: string, enum: [yandex, vk, google] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    AdminCreatedUser:
+      allOf:
+        - $ref: "#/components/schemas/AdminUser"
+        - type: object
+          required: [api_token]
+          properties:
+            api_token: { type: string, readOnly: true }
+
     AdminUserStat:
       allOf:
-        - $ref: "#/components/schemas/User"
+        - $ref: "#/components/schemas/AdminUser"
         - type: object
+          required: [ratings_count, last_observation_at, last_rating_at]
           properties:
-            ratings_count: { type: integer }
-            last_observation_at: { type: string, format: date-time, nullable: true }
-            last_rating_at: { type: string, format: date-time, nullable: true }
+            ratings_count: { type: integer, format: int64 }
+            last_observation_at: { type: [string, "null"], format: date-time }
+            last_rating_at: { type: [string, "null"], format: date-time }
 
     AdminUserList:
       type: object
@@ -2256,6 +2543,46 @@ components:
         items:
           type: array
           items: { $ref: "#/components/schemas/AdminUserStat" }
+
+    AdminUserCreate:
+      type: object
+      required: [name]
+      description: Передавайте широту и долготу парой. Email и пароль также задаются вместе.
+      properties:
+        name: { type: string, minLength: 1 }
+        latitude: { type: [number, "null"], minimum: -90, maximum: 90 }
+        longitude: { type: [number, "null"], minimum: -180, maximum: 180 }
+        locale: { type: string, example: ru }
+        birth_date: { type: [string, "null"], description: Дата в формате YYYY-MM-DD }
+        email: { type: string, format: email, maxLength: 254 }
+        password: { type: string, description: 8–72 байта UTF-8, writeOnly: true }
+
+    AdminUserPatch:
+      type: object
+      description: Отсутствующие поля сохраняют прежние значения.
+      properties:
+        name: { type: string, minLength: 1 }
+        email: { type: [string, "null"], description: null или пустая строка очищает email }
+        locale: { type: [string, "null"], description: null или неизвестный язык соответствует en }
+        latitude: { type: [number, "null"], minimum: -90, maximum: 90, description: Передаётся вместе с longitude. Два null очищают локацию. }
+        longitude: { type: [number, "null"], minimum: -180, maximum: 180, description: Передаётся вместе с latitude. Два null очищают локацию. }
+        birth_date: { type: [string, "null"], description: Дата в формате YYYY-MM-DD. null или пустая строка очищает дату и солнечный знак. }
+        notify_hour: { type: [integer, "null"], minimum: 0, maximum: 23, description: null отключает дайджест. Для включения требуется webhook. }
+        webhook_url: { type: [string, "null"], description: Публичный HTTP(S)-адрес без логина и пароля. null или пустая строка очищает адрес. Сервер не следует перенаправлениям. }
+
+    AdminPasswordSetInput:
+      type: object
+      required: [password]
+      properties:
+        password: { type: string, description: 8–72 байта UTF-8, writeOnly: true }
+
+    AdminRatingInput:
+      type: object
+      properties:
+        value: { type: integer, minimum: 0, maximum: 100, default: 0 }
+        note: { type: string }
+        rated_at: { type: string, format: date-time, description: Время подачи. По умолчанию текущее время сервера. }
+        rated_for: { type: string, format: date, description: Сегодня или вчера по местному календарю пользователя. По умолчанию день подачи. }
 
     AuthRegisterInput:
       type: object

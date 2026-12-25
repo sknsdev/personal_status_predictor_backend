@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -19,7 +18,7 @@ import (
 	"psp/internal/store"
 )
 
-// admin_users.go — новые admin-эндпоинты (docs/admin-upgrade-contract.md §1):
+// Контракт этих маршрутов описан в openapi.yaml:
 //
 //	GET    /api/v1/admin/info
 //	POST   /api/v1/admin/users
@@ -32,8 +31,6 @@ import (
 // Все — под adminAuth (X-Admin-Token / Bearer); ответы create/patch/password/
 // unlink/rating — «голые» объекты (как у существующих /users-эндпоинтов).
 // Хранилище — через authStore: в проде это *store.Store, в тестах — fake.
-
-// ---------- admin-представление пользователя (§3 контракта) ----------
 
 // adminUserView — пользователь для админки: без api_token (он виден только
 // в ответе create и token/reset), oauth_providers — всегда массив, добавлены
@@ -436,8 +433,7 @@ func (s *Server) adminPatchUser(w http.ResponseWriter, r *http.Request) {
 			web = strings.TrimSpace(*p)
 		}
 		if web != "" {
-			pu, perr := url.Parse(web)
-			if perr != nil || pu.Host == "" || (pu.Scheme != "http" && pu.Scheme != "https") {
+			if !validWebhookURL(web) {
 				s.fail(w, r, http.StatusBadRequest, "webhook_invalid")
 				return
 			}
@@ -449,12 +445,16 @@ func (s *Server) adminPatchUser(w http.ResponseWriter, r *http.Request) {
 	// либо уже сохранённого у пользователя. Очистка только webhook_url
 	// (без notify_hour) допустима и просто убирает адрес.
 	if patch.SetNotifyHour && patch.NotifyHour != nil {
-		hasWebhook := cur.WebhookURL != nil && *cur.WebhookURL != ""
+		webhook := cur.WebhookURL
 		if patch.SetWebhook {
-			hasWebhook = patch.WebhookURL != nil
+			webhook = patch.WebhookURL
 		}
-		if !hasWebhook {
+		if webhook == nil || *webhook == "" {
 			s.fail(w, r, http.StatusBadRequest, "webhook_required")
+			return
+		}
+		if !validWebhookURL(*webhook) {
+			s.fail(w, r, http.StatusBadRequest, "webhook_invalid")
 			return
 		}
 	}

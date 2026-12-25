@@ -6,6 +6,8 @@ import (
 	"psp/internal/model"
 )
 
+const neutralKp = 2.0
+
 // minRegressionSamples — минимум пар «условия → оценка» для личной регрессии;
 // до него (и до minValidatedSamples) предсказание деградирует к среднему
 // со сдвигом по индексу.
@@ -63,7 +65,7 @@ func exposureFeatures(e *model.Exposure) (change, rain, gust, trend float64) {
 func FeaturesFromConditions(c *model.Conditions) []float64 {
 	di := DayQualityIndex(c)
 	if di == nil {
-		return scaleFeatures(50, 15, 1013, 0, 10, 3, 12, 20, 10, 0, 2, 0, 0, 0, 0)
+		return scaleFeatures(50, 15, 1013, 0, 10, 3, 12, 20, 10, 0, neutralKp, 0, 0, 0, 0)
 	}
 	idx := di.Score
 	var exposure *model.Exposure
@@ -131,7 +133,7 @@ func FeaturesFromConditions(c *model.Conditions) []float64 {
 // Порядок признаков совпадает с FeaturesFromConditions.
 func FeaturesFromForecast(f *model.ForecastDay) []float64 {
 	if f == nil {
-		return scaleFeatures(50, 15, 1013, 0, 10, 3, 12, 20, 10, 0, 2, 0, 0, 0, 0)
+		return scaleFeatures(50, 15, 1013, 0, 10, 3, 12, 20, 10, 0, neutralKp, 0, 0, 0, 0)
 	}
 	var idx float64 = 50
 	if f.DayIndex != nil {
@@ -160,7 +162,11 @@ func FeaturesFromForecast(f *model.ForecastDay) []float64 {
 		pollen = f.AQForecast.PollenSum
 	}
 	change, rain, gust, trend := exposureFeatures(exposure)
-	return scaleFeatures(idx, tempMean, pressure, precip, wind, uv, daylightH, eaqi, pm25, pollen, f.KpAssumed, change, rain, gust, trend)
+	kp, known := f.ForecastKp()
+	if !known {
+		kp = neutralKp
+	}
+	return scaleFeatures(idx, tempMean, pressure, precip, wind, uv, daylightH, eaqi, pm25, pollen, kp, change, rain, gust, trend)
 }
 
 // TrainSample — обучающая пара: вектор признаков дня → оценка пользователя.
@@ -168,6 +174,17 @@ type TrainSample struct {
 	Day, Submitted string
 	X              []float64
 	Y              float64
+}
+
+// SamplesBefore selects ratings already submitted before a local forecast date.
+func SamplesBefore(samples []TrainSample, date string) []TrainSample {
+	available := make([]TrainSample, 0, len(samples))
+	for _, sample := range samples {
+		if sample.Day != "" && sample.Day < date && sample.Submitted != "" && sample.Submitted < date {
+			available = append(available, sample)
+		}
+	}
+	return available
 }
 
 // Prediction — предсказанное самочувствие на завтра.
@@ -249,62 +266,45 @@ func Predict(samples []TrainSample, xTomorrow []float64, tomorrowIndex float64) 
 		return indexShift()
 	}
 
-	w := fitRidge(samples, ridgeLambda)
-	pred := clampScore(dot(w, xTomorrow))
-
-	// честная валидация hold-out по времени: обучаемся на прошлом,
-	// проверяемся на самых свежих оценках (как в реальном предсказании).
-	// samples уже упорядочены по времени (TrainingSamples ORDER BY rated_at).
-	var mae, r2 float64
-	holdout := 0
-	if n >= minValidatedSamples {
-		h := n / 4
-		if h > 5 {
-			h = 5
-		}
-		train, test := samples[:n-h], samples[n-h:]
-		wv := fitRidge(train, ridgeLambda)
-
-		var sumAbs, ssRes, ssTot float64
-		var testMean float64
-		for _, s := range test {
-			testMean += s.Y
-		}
-		testMean /= float64(len(test))
-		for _, s := range test {
-			e := dot(wv, s.X)
-			sumAbs += math.Abs(s.Y - e)
-			d := s.Y - e
-			ssRes += d * d
-			dm := s.Y - testMean
-			ssTot += dm * dm
-		}
-		mae = sumAbs / float64(len(test))
-		if ssTot > 0 {
-			r2 = 1 - ssRes/ssTot
-			if r2 < 0 {
-				r2 = 0
-			}
-		}
-		holdout = h
+	holdout := min(5, n/4)
+	train, test := samples[:n-holdout], samples[n-holdout:]
+	if test[0].Day != "" {
+		train = SamplesBefore(train, test[0].Day)
 	}
+	if len(train) < minRegressionSamples {
+		return indexShift()
+	}
+	validationWeights := fitRidge(train, ridgeLambda)
 
-	// анти-шумовой гейт: регрессия, не доказавшая точность на отложенных
-	// оценках (R² ≤ 0 — не лучше угадывания среднего), деградирует к
-	// index_shift — предсказание всегда остаётся согласованным с индексом.
-	if holdout > 0 && r2 <= 0 {
+	var testMean float64
+	for _, s := range test {
+		testMean += s.Y
+	}
+	testMean /= float64(holdout)
+	var sumAbs, ssRes, ssTot float64
+	for _, s := range test {
+		residual := s.Y - dot(validationWeights, s.X)
+		sumAbs += math.Abs(residual)
+		ssRes += residual * residual
+		centered := s.Y - testMean
+		ssTot += centered * centered
+	}
+	mae := sumAbs / float64(holdout)
+	var r2 float64
+	if ssTot > 0 {
+		r2 = max(0, 1-ssRes/ssTot)
+	}
+	if r2 <= 0 {
 		p, info := indexShift()
-		info.R2 = 0
 		info.Holdout = holdout
 		return p, info
 	}
 
-	// уверенность растёт только вместе с доказанной точностью на отложенных оценках
+	w := fitRidge(samples, ridgeLambda)
+	pred := clampScore(dot(w, xTomorrow))
 	conf, spread := "medium", 11.0
-	if holdout > 0 {
-		if n >= 14 && r2 >= 0.2 && mae <= 12 {
-			conf, spread = "high", 7.0
-		}
+	if n >= 14 && r2 >= 0.2 && mae <= 12 {
+		conf, spread = "high", 7.0
 	}
 
 	weights := make(map[string]float64, len(FeatureNames))
@@ -316,13 +316,11 @@ func Predict(samples []TrainSample, xTomorrow []float64, tomorrowIndex float64) 
 
 	info := ModelInfo{
 		Samples:    n,
+		R2:         math.Round(r2*100) / 100,
+		MAE:        math.Round(mae*10) / 10,
+		Holdout:    holdout,
 		MeanRating: math.Round(meanY*10) / 10,
 		Weights:    weights,
-	}
-	if holdout > 0 {
-		info.R2 = math.Round(r2*100) / 100
-		info.MAE = math.Round(mae*10) / 10
-		info.Holdout = holdout
 	}
 
 	return Prediction{

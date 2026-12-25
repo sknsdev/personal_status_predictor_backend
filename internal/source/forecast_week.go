@@ -77,11 +77,11 @@ func (a *Aggregator) WeeklyForecast(ctx context.Context, lat, lon float64) (*mod
 		days[i] = day.summary
 	}
 	tomorrow := *w.days[0].forecast
-	date, err := time.Parse(time.DateOnly, days[0].Date)
+	noon, err := time.ParseInLocation("2006-01-02T15:04", days[0].Date+"T12:00", w.location)
 	if err != nil {
 		return nil, nil, err
 	}
-	tomorrow.Astro = astro.Compute(date.Add(12 * time.Hour))
+	tomorrow.Astro = astro.Compute(noon.UTC())
 	return &tomorrow, days, nil
 }
 

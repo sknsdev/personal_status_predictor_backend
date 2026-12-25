@@ -34,16 +34,13 @@ func Replay(samples []TrainSample) *ReplayMetrics {
 		if err != nil || len(s.X) < 2 {
 			continue
 		}
-		train := make([]TrainSample, 0, i)
-		var sum float64
-		for _, p := range samples[:i] {
-			if p.Day < s.Day && p.Submitted != "" && p.Submitted < s.Day {
-				train = append(train, p)
-				sum += p.Y
-			}
-		}
+		train := SamplesBefore(samples[:i], s.Day)
 		if len(train) < 5 {
 			continue
+		}
+		var sum float64
+		for _, p := range train {
+			sum += p.Y
 		}
 		pred, _ := Predict(train, s.X, s.X[1]*20)
 		m.Days++

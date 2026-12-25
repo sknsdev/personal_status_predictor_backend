@@ -53,7 +53,7 @@ func (s *Server) maybeSnapshot(ctx context.Context, userID int64, lat, lon float
 	last, err := s.store.LastObservationAt(ctx, userID)
 	if err == nil && time.Since(last) >= s.cfg.SnapshotInterval {
 		if payload, merr := json.Marshal(conds); merr == nil {
-			if ierr := s.store.InsertObservation(ctx, userID, lat, lon, payload); ierr != nil {
+			if _, ierr := s.store.InsertObservationIfDue(ctx, userID, lat, lon, payload, s.cfg.SnapshotInterval); ierr != nil {
 				logSnapshotErr(userID, ierr)
 			}
 		}
@@ -192,6 +192,7 @@ func (s *Server) forecastCore(ctx context.Context, u *model.User) (map[string]an
 		return nil, errForecastSource
 	}
 	tomorrowIndex := f.DayIndex.Score
+	samples = wellbeing.SamplesBefore(samples, week[0].Date)
 	pred, info := wellbeing.Predict(samples, wellbeing.FeaturesFromForecast(f), tomorrowIndex)
 
 	info.Replay = wellbeing.Replay(samples)

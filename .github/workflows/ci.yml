@@ -8,15 +8,31 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: psp
+          POSTGRES_PASSWORD: psp
+          POSTGRES_DB: psp
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U psp -d psp"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.27"
+          go-version-file: go.mod
           cache: true
       - name: Vet
         run: go vet ./...
       - name: Test
         run: go test ./...
+        env:
+          PSP_TEST_DB_URL: postgres://psp:psp@localhost:5432/psp?sslmode=disable
       - name: Build
         run: go build ./...

@@ -78,6 +78,7 @@ func ensurePlanets() {
 			loadErr = err
 			return
 		}
+		defer os.RemoveAll(dir)
 		for i, ext := range []string{"mer", "ven", "ear", "mar", "jup", "sat", "ura", "nep"} {
 			data, err := vsopFS.ReadFile("data/VSOP87B." + ext)
 			if err != nil {

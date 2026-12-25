@@ -309,8 +309,8 @@ func ForecastDayIndex(f *model.ForecastDay, climate *model.ClimateNormals) *mode
 	v := coreVals{}
 	if f.StormLevel != nil {
 		v.storm = *f.StormLevel
-	} else if f.KpSource == "forecast" {
-		v.storm = StormFromKp(f.KpAssumed)
+	} else if kp, known := f.ForecastKp(); known {
+		v.storm = StormFromKp(kp)
 	}
 	if climate != nil && climate.NormalPressure > 0 {
 		v.hasClimate = true

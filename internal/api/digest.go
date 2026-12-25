@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"time"
@@ -67,13 +68,13 @@ func (s *Server) maybeDigest(ctx context.Context, u model.User) {
 	}
 	today := now.Format("2006-01-02")
 
-	lastOn, _, err := s.store.DigestState(ctx, u.ID)
+	ready, err := s.store.DigestReady(ctx, u.ID, today)
 	if err != nil {
 		log.Printf("digest: state user %d: %v", u.ID, err)
 		return
 	}
-	if lastOn == today {
-		return // сегодня уже отправляли
+	if !ready {
+		return
 	}
 
 	conds := s.agg.Conditions(ctx, u.Latitude, u.Longitude)
@@ -114,29 +115,48 @@ func (s *Server) maybeDigest(ctx context.Context, u model.User) {
 		return
 	}
 
+	claimed, err := s.store.ClaimDigest(ctx, u, today)
+	if err != nil {
+		log.Printf("digest: claim user %d: %v", u.ID, err)
+		return
+	}
+	if !claimed || time.Now().In(loc).Format("2006-01-02") != today {
+		return
+	}
+	if !validWebhookURL(*u.WebhookURL) {
+		metrics.ObserveDigest("invalid_url")
+		return
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, *u.WebhookURL, bytes.NewReader(body))
 	if err != nil {
 		metrics.ObserveDigest("invalid_url")
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", fmt.Sprintf("psp-digest-%d-%s", u.ID, today))
+	// The persisted retry schedule owns POST retries, including connection failures.
+	req.GetBody = nil
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := webhookClient.Do(req)
 	if err != nil {
 		metrics.ObserveDigest("error")
-		log.Printf("digest: user %d webhook: %v", u.ID, err)
+		log.Printf("digest: user %d webhook request failed: %v", u.ID, webhookCause(err))
 		return
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
+	resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		metrics.ObserveDigest("bad_status")
 		log.Printf("digest: user %d webhook status %d", u.ID, resp.StatusCode)
 		return
 	}
 
-	if err := s.store.MarkDigest(ctx, u.ID, today); err != nil {
+	markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.store.MarkDigest(markCtx, u.ID, today); err != nil {
+		metrics.ObserveDigest("mark_error")
 		log.Printf("digest: mark user %d: %v", u.ID, err)
+		return
 	}
 	metrics.ObserveDigest("ok")
 	log.Printf("digest: user %d (%s) sent for %s", u.ID, u.Name, today)

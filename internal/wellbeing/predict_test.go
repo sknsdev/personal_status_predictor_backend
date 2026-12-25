@@ -1,9 +1,11 @@
 package wellbeing
 
 import (
+	"fmt"
 	"math"
-	"psp/internal/model"
 	"testing"
+
+	"psp/internal/model"
 )
 
 func TestPredictNoSamples(t *testing.T) {
@@ -81,6 +83,52 @@ func TestPredictRidgeLinear(t *testing.T) {
 	}
 	if m.Weights == nil || m.Weights["day_index"] <= 0 {
 		t.Fatalf("weights[day_index] must be positive, got %v", m.Weights)
+	}
+}
+
+func TestPredictHoldoutExcludesLateRatings(t *testing.T) {
+	var samples []TrainSample
+	for i := 1; i <= 12; i++ {
+		day := fmt.Sprintf("2026-01-%02d", i)
+		idx := float64((i%3)*40 + 10)
+		samples = append(samples, TrainSample{Day: day, Submitted: day, X: []float64{1, idx / 20}, Y: idx})
+	}
+	x := []float64{1, 2}
+	if pred, _ := Predict(samples, x, 40); pred.Method != "ridge_regression" {
+		t.Fatalf("same-day submissions: %s", pred.Method)
+	}
+	for i := 4; i < 9; i++ {
+		samples[i].Submitted = "2026-01-10"
+	}
+	if pred, _ := Predict(samples, x, 40); pred.Method != "index_shift" {
+		t.Fatalf("only four ratings were available before validation: %s", pred.Method)
+	}
+	if got := SamplesBefore(samples, "2026-01-12"); len(got) != 11 {
+		t.Fatalf("cutoff for the live forecast retained %d ratings, want 11", len(got))
+	}
+}
+
+func TestForecastMLUsesOnlyPredictedKp(t *testing.T) {
+	for _, tc := range []struct {
+		source string
+		input  float64
+		want   float64
+	}{
+		{"forecast", 0, 0},
+		{"forecast", 7, 7},
+		{"persisted", 7, 2},
+		{"", 0, 2},
+	} {
+		f := &model.ForecastDay{KpSource: tc.source, KpAssumed: tc.input}
+		if got := FeaturesFromForecast(f)[11]; got != tc.want/5 {
+			t.Errorf("%s Kp=%v: scaled feature = %v, want %v", tc.source, tc.input, got, tc.want/5)
+		}
+		if got := AggFromForecastDay(f).Kp; got != tc.want {
+			t.Errorf("%s Kp=%v: daily feature = %v, want %v", tc.source, tc.input, got, tc.want)
+		}
+	}
+	if got := NormFeatures(DayAgg{}, NormSet{})[4]; got != 0 {
+		t.Errorf("missing humidity deviation = %v, want 0", got)
 	}
 }
 

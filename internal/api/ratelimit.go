@@ -1,37 +1,61 @@
 package api
 
 import (
+	"crypto/sha256"
+	"math"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
+	"time"
 
 	"golang.org/x/time/rate"
 
 	"psp/internal/i18n"
 )
 
-// ratelimit.go — token bucket на ключ аутентификации (или на IP для анонимных
-// запросов). Один лимитер на клиента, всплески сглаживаются burst'ом.
-// Ключ — 32-символьный токен, поэтому словарь растёт только с числом
-// пользователей; для анонимных IP-ключей словарь обнуляется при 10k записей.
+const (
+	rateClientCapacity = 10_000
+	rateClientIdle     = 5 * time.Minute
+	rateCleanupPeriod  = time.Minute
+)
 
+// rateMW shares an overflow bucket while all client slots are occupied.
 func (s *Server) rateMW(next http.Handler) http.Handler {
+	type entry struct {
+		limiter  *rate.Limiter
+		lastSeen time.Time
+	}
+	rps := rate.Limit(s.cfg.RateRPS)
+	burst := s.cfg.RateBurst
+	overflow := rate.NewLimiter(rps, burst)
 	var (
-		mu       sync.Mutex
-		limiters = make(map[string]*rate.Limiter)
+		mu          sync.Mutex
+		limiters    = make(map[[sha256.Size]byte]entry)
+		nextCleanup time.Time
 	)
-	get := func(key string) *rate.Limiter {
+	get := func(key [sha256.Size]byte) *rate.Limiter {
 		mu.Lock()
 		defer mu.Unlock()
-		if l, ok := limiters[key]; ok {
-			return l
+		now := time.Now()
+		if !now.Before(nextCleanup) {
+			for key, client := range limiters {
+				if now.Sub(client.lastSeen) >= rateClientIdle && client.limiter.TokensAt(now) >= float64(burst) {
+					delete(limiters, key)
+				}
+			}
+			nextCleanup = now.Add(rateCleanupPeriod)
 		}
-		if len(limiters) > 10_000 { // защита от исчерпания памяти анонимными IP
-			limiters = make(map[string]*rate.Limiter, 64)
+		client, exists := limiters[key]
+		if !exists {
+			if len(limiters) >= rateClientCapacity {
+				return overflow
+			}
+			client.limiter = rate.NewLimiter(rps, burst)
 		}
-		l := rate.NewLimiter(rate.Limit(s.cfg.RateRPS), s.cfg.RateBurst)
-		limiters[key] = l
-		return l
+		client.lastSeen = now
+		limiters[key] = client
+		return client.limiter
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,8 +66,16 @@ func (s *Server) rateMW(next http.Handler) http.Handler {
 			} else {
 				key = r.RemoteAddr
 			}
+			key = "ip:" + key
+		} else {
+			key = "token:" + key
 		}
-		if !get(key).Allow() {
+		limiter := get(sha256.Sum256([]byte(key)))
+		if !limiter.Allow() {
+			if rps > 0 && burst > 0 {
+				delay := math.Max(1, math.Ceil((1-limiter.Tokens())/float64(rps)))
+				w.Header().Set("Retry-After", strconv.FormatFloat(delay, 'f', 0, 64))
+			}
 			writeJSON(w, http.StatusTooManyRequests,
 				errBody(i18n.Negotiate(r.Header.Get("Accept-Language")), "rate_limited"))
 			return

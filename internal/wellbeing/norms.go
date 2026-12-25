@@ -130,6 +130,8 @@ var NormFeatureNames = []string{
 	"kp_dev",
 }
 
+const neutralHumidity = 50.0
+
 // NormFeatures — 12 фичей, z-масштаб ~O(1): отклонения от персональных норм
 // (давление, pm25, пыльца) и от климатических/абсолютных центров (температура,
 // влажность, EAQI, Kp). Fallback Temp=20 при нулевой норме (NormSet без климата).
@@ -138,18 +140,22 @@ func NormFeatures(d DayAgg, ns NormSet) []float64 {
 	if temp == 0 {
 		temp = 20
 	}
+	humidity := d.Humidity
+	if humidity <= 0 {
+		humidity = neutralHumidity
+	}
 	return []float64{
 		1, // bias
 		(d.PressureMSL - ns.Pressure) / 10,
 		(d.PressureMax - d.PressureMin) / 10,
 		(d.TempMean - temp) / 8,
-		(d.Humidity - 50) / 25,
+		(humidity - neutralHumidity) / 25,
 		d.UV / 5,
 		d.Wind / 20,
 		d.Precip / 2,
 		(d.PM25 - ns.Pm25) / 15,
 		(d.EAQI - 20) / 50,
 		(d.Pollen - ns.Pollen) / 100,
-		(d.Kp - 2) / 3,
+		(d.Kp - neutralKp) / 3,
 	}
 }

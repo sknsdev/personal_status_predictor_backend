@@ -27,9 +27,10 @@ func (s *Store) SaveDiary(ctx context.Context, id int64, date string, c model.Ch
 
 func (s *Store) Diary(ctx context.Context, id int64, days int) ([]model.DiaryDay, error) {
 	rows, err := s.pool.Query(ctx, `SELECT to_char(d.local_day,'YYYY-MM-DD'),
- to_char(d.consent_at AT TIME ZONE u.timezone,'YYYY-MM-DD'),d.symptoms,d.circumstances
+ to_char(d.consent_at AT TIME ZONE psp_observation_timezone(u.timezone),'YYYY-MM-DD'),d.symptoms,d.circumstances
  FROM symptom_diary d JOIN users u ON d.user_id=u.id WHERE d.user_id=$1
- AND d.local_day BETWEEN (now() AT TIME ZONE u.timezone)::date-($2::int-1) AND (now() AT TIME ZONE u.timezone)::date
+ AND d.local_day BETWEEN (now() AT TIME ZONE psp_observation_timezone(u.timezone))::date-($2::int-1)
+                     AND (now() AT TIME ZONE psp_observation_timezone(u.timezone))::date
  ORDER BY d.local_day`, id, days)
 	if err != nil {
 		return nil, err

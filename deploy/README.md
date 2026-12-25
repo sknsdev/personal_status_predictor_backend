@@ -72,6 +72,6 @@ docker compose up -d --build
 - `restart: unless-stopped` — всё поднимается само после ребута сервера
   (убедитесь, что демон Docker включен в systemd: он включён по умолчанию).
 - Логи: `docker compose logs -f <db|server|admin|bot>`
-- Бэкап БД: `docker exec psp-db pg_dump -U psp psp | gzip > psp_$(date +%F).sql.gz`
+- Из каталога стека запустите `bash personal_status_predictor/scripts/backup.sh --compose`. Скрипт пишет архивы `pg_dump -Fc` в `./backups` и хранит их 30 дней по умолчанию. Каталог и срок можно задать переменными `PSP_BACKUP_DIR` и `PSP_BACKUP_KEEP_DAYS`.
 - Состояние бота (привязки чатов) — в volume `psp_botstate`.
 - Ресурсы: ~250–350 МБ RAM на весь стек, образы по 15–30 МБ.

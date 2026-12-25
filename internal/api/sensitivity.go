@@ -122,12 +122,9 @@ func (s *Server) featureReport(w http.ResponseWriter, r *http.Request, profile b
 // Only submissions strictly earlier than the cutoff may train either model.
 func replayBaseline(samples []wellbeing.TrainSample) func(string, []string) map[string]float64 {
 	return func(split string, dates []string) map[string]float64 {
-		var train []wellbeing.TrainSample
+		train := wellbeing.SamplesBefore(samples, split)
 		inputs := map[string][]float64{}
 		for _, s := range samples {
-			if s.Day < split && s.Submitted != "" && s.Submitted < split {
-				train = append(train, s)
-			}
 			if s.Day >= split {
 				inputs[s.Day] = s.X
 			}

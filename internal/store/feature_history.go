@@ -18,7 +18,8 @@ func (s *Store) FeatureHistory(ctx context.Context, userID int64, days int) ([]f
 	days = min(days, 730)
 	rows, err := s.pool.Query(ctx, `
  WITH bounds AS (
-  SELECT timezone AS tz, (now() AT TIME ZONE timezone)::date - ($2::int-1) AS first_day
+  SELECT psp_observation_timezone(timezone) AS tz,
+         (now() AT TIME ZONE psp_observation_timezone(timezone))::date - ($2::int-1) AS first_day
   FROM users WHERE id=$1
  ), hourly AS (
   SELECT DISTINCT ON (date_trunc('hour',o.observed_at AT TIME ZONE b.tz))
