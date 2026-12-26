@@ -577,8 +577,10 @@ type DayRollup struct {
 // ResidualRow — обучающая пара «дневные условия → оценка за этот день»:
 // оценка соединена с агрегатом своего rated_for, а не с ближайшим снапшотом.
 type ResidualRow struct {
-	Rollup DayRollup
-	Value  int
+	Rollup    DayRollup
+	Value     int
+	Payload   []byte
+	Submitted string
 }
 
 // dayRollupCols — стабильный список колонок day_conditions для всех чтений.
@@ -673,14 +675,21 @@ func (s *Store) TrainingResiduals(ctx context.Context, userID int64) ([]Residual
 		 COALESCE(d.humidity_mean,0), COALESCE(d.uv_max,0), COALESCE(d.wind_max,0),
 		 COALESCE(d.precip_sum,0), COALESCE(d.eaqi_mean,0), COALESCE(d.pm25_mean,0),
 		 COALESCE(d.pollen_max,0), COALESCE(d.kp_max,0), COALESCE(d.daylight_h,0),
-		 d.day_index, r.value
-		 FROM (
-             SELECT DISTINCT ON (rated_for) user_id, rated_for, value
-             FROM ratings WHERE user_id = $1
-             ORDER BY rated_for, rated_at DESC, id DESC
-         ) r
+		 d.day_index, r.value, obs.payload,
+		 to_char(r.received_at AT TIME ZONE psp_observation_timezone(u.timezone),'YYYY-MM-DD')
+		 FROM ratings r JOIN users u ON u.id = r.user_id
          JOIN day_conditions d ON d.user_id = r.user_id AND d.local_day = r.rated_for
+		 LEFT JOIN LATERAL (
+		     SELECT o.payload FROM observations o
+		     WHERE o.user_id = r.user_id
+		       AND o.observed_at >= (r.rated_for::timestamp AT TIME ZONE psp_observation_timezone(u.timezone))
+		       AND o.observed_at < ((r.rated_for+1)::timestamp AT TIME ZONE psp_observation_timezone(u.timezone))
+		       AND jsonb_typeof(o.payload->'weather') = 'object'
+		       AND jsonb_typeof(o.payload->'day_index'->'score') = 'number'
+		     ORDER BY o.observed_at DESC, o.id DESC LIMIT 1
+		 ) obs ON true
 		 WHERE r.user_id = $1 AND d.n_obs >= 4
+		   AND d.local_day < (now() AT TIME ZONE psp_observation_timezone(u.timezone))::date
 		 ORDER BY d.local_day`, userID)
 	if err != nil {
 		return nil, err
@@ -690,7 +699,7 @@ func (s *Store) TrainingResiduals(ctx context.Context, userID int64) ([]Residual
 	for rows.Next() {
 		var res ResidualRow
 		var day time.Time
-		dest := append(dayRollupScanDest(&res.Rollup, &day), &res.Value)
+		dest := append(dayRollupScanDest(&res.Rollup, &day), &res.Value, &res.Payload, &res.Submitted)
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}

@@ -1,10 +1,71 @@
 package wellbeing
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
+	"psp/internal/model"
 	"testing"
 )
+
+func TestPersonalLevelAndDelayedContext(t *testing.T) {
+	var pairs []ResidualPair
+	for i := 1; i <= 16; i++ {
+		day := fmt.Sprintf("2026-01-%02d", i)
+		idx := float64(30 + 40*(i%2))
+		pairs = append(pairs, ResidualPair{Day: day, Submitted: day, Index: idx, Resid: 75 - idx, X: []float64{1}})
+	}
+	m := CalibrateResiduals(pairs, NormSet{}).ForDay("2026-01-17", 1)
+	delta, conf := m.Adjust([]float64{1, 35})
+	if !m.LevelOnly || math.Abs(delta-40) > 0.1 || conf != "low" {
+		t.Fatal(m, delta, conf)
+	}
+	zero := 0
+	diary := map[string]model.DiaryDay{"2026-01-16": {Submitted: "2026-01-16", Stress: &zero}}
+	x := PersonalFeatures(DayAgg{}, NormSet{}, "2026-01-17", nil, diary)
+	if len(x) != len(PersonalFeatureNames) || x[len(x)-4] != 0 || !math.IsNaN(x[len(x)-1]) {
+		t.Fatal(x)
+	}
+	diary["2026-01-16"] = model.DiaryDay{Submitted: "2026-01-18", Stress: &zero}
+	x = PersonalFeatures(DayAgg{}, NormSet{}, "2026-01-17", nil, diary)
+	if !math.IsNaN(x[len(x)-4]) {
+		t.Fatal("late diary entry leaked")
+	}
+}
+
+func TestResidualDelayedRatings(t *testing.T) {
+	pairs, norms := synthPairs(20, 10, 0, 42)
+	for i := range pairs {
+		pairs[i].Day = fmt.Sprintf("2026-01-%02d", i+1)
+		pairs[i].Submitted = "2026-02-01"
+	}
+	if m := CalibrateResiduals(pairs, norms); m.Trust != 0 {
+		t.Fatal("late ratings leaked into validation", m.Trust)
+	}
+}
+
+func TestResidualOutOfSample(t *testing.T) {
+	for _, signal := range []float64{0, 5} {
+		var base, adjusted float64
+		for seed := range int64(100) {
+			pairs, norms := synthPairs(31, signal, 3, seed)
+			noise := rand.New(rand.NewSource(seed + 1000))
+			for i := range pairs {
+				for j := 2; j < len(pairs[i].X); j++ {
+					pairs[i].X[j] = noise.NormFloat64()
+				}
+			}
+			m := CalibrateResiduals(pairs[:30], norms)
+			delta, _ := m.Adjust(pairs[30].X)
+			base += math.Abs(pairs[30].Resid)
+			adjusted += math.Abs(pairs[30].Resid - delta)
+		}
+		t.Logf("signal %.0f: raw MAE %.3f, personal MAE %.3f", signal, base/100, adjusted/100)
+		if adjusted > base*1.05 || (signal > 0 && adjusted > base*0.6) {
+			t.Fatal("unexpected out-of-sample error")
+		}
+	}
+}
 
 // synthPairs — синтетическая история: варьируется только давление
 // (pressure_dev_user ∈ [−3, +3] с полным разбросом), resid = signal*dev + U(−noise, +noise).

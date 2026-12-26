@@ -59,6 +59,7 @@ func (s *Server) healthDiary(w http.ResponseWriter, r *http.Request) {
 			fail()
 			return
 		}
+		s.invalidateML(id)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	case http.MethodDelete:
@@ -75,6 +76,7 @@ func (s *Server) healthDiary(w http.ResponseWriter, r *http.Request) {
 			fail()
 			return
 		}
+		s.invalidateML(id)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

@@ -1,10 +1,64 @@
 package wellbeing
 
 import (
+	"math"
 	"slices"
+	"time"
 
 	"psp/internal/model"
 )
+
+var PersonalFeatureNames = append(slices.Clone(NormFeatureNames),
+	"pressure_change_1d", "kp_1d", "pm25_3d", "temperature_change_3d",
+	"stress_1d", "fatigue_1d", "physical_activity_1d", "mood_1d")
+
+func PersonalFeatures(day DayAgg, norms NormSet, date string, history map[string]DayAgg, diary map[string]model.DiaryDay) []float64 {
+	x := NormFeatures(day, norms)
+	if day.PressureMSL <= 0 {
+		x[1], x[2] = math.NaN(), math.NaN()
+	}
+	extra := make([]float64, 8)
+	for i := range extra {
+		extra[i] = math.NaN()
+	}
+	target, err := time.Parse(time.DateOnly, date)
+	if err != nil {
+		return append(x, extra...)
+	}
+	yesterday := target.AddDate(0, 0, -1).Format(time.DateOnly)
+	if prev, ok := history[yesterday]; ok {
+		if day.PressureMSL > 0 && prev.PressureMSL > 0 {
+			extra[0] = day.PressureMSL - prev.PressureMSL
+		}
+		extra[1] = prev.Kp
+	}
+	var sum float64
+	var count int
+	for lag := 1; lag <= 3; lag++ {
+		past, ok := history[target.AddDate(0, 0, -lag).Format(time.DateOnly)]
+		if !ok {
+			continue
+		}
+		if past.PM25 > 0 {
+			sum += past.PM25
+			count++
+		}
+		if lag == 3 && past.PressureMSL > 0 && day.PressureMSL > 0 {
+			extra[3] = day.TempMean - past.TempMean
+		}
+	}
+	if count == 3 {
+		extra[2] = sum / 3
+	}
+	if entry, ok := diary[yesterday]; ok && entry.Submitted < date {
+		for i, v := range []*int{entry.Stress, entry.Fatigue, entry.PhysicalActivity, entry.Mood} {
+			if v != nil {
+				extra[4+i] = float64(*v)
+			}
+		}
+	}
+	return append(x, extra...)
+}
 
 // DayAgg — дневной агрегат условий (источник: мгновенный снапшот Conditions
 // или дневной rollup; для мгновенного pmin/pmax = p ± |trend|).

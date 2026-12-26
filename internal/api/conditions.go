@@ -81,17 +81,9 @@ func (s *Server) attachPersonal(ctx context.Context, u *model.User, conds *model
 	if p == nil {
 		p = &model.Personal{}
 	}
-	applyML(p, dayIndex, ml, wellbeing.NormFeatures(wellbeing.AggFromConditions(conds), mlNorms(ml)))
+	date := time.Now().In(userLocation(u.Timezone)).Format(time.DateOnly)
+	applyPersonalDay(p, dayIndex, ml, wellbeing.AggFromConditions(conds), date, conds.DayIndex.Coverage/100)
 	conds.Personal = p
-}
-
-// mlNorms — NormSet модели (нулевая для nil-модели — фичи не критичны,
-// Adjust всё равно даст 0 при Trust=0).
-func mlNorms(m *wellbeing.ResidualModel) wellbeing.NormSet {
-	if m == nil {
-		return wellbeing.NormSet{}
-	}
-	return m.Norms
 }
 
 // conditions — все природные условия по user_id (геолокация из БД)
@@ -239,7 +231,7 @@ func (s *Server) forecastCoreWithRecord(ctx context.Context, u *model.User, reco
 		pred.Confidence = "very_low"
 	}
 	now := time.Now().UTC()
-	personalBlock := s.forecastPersonal(ctx, u, f, tomorrowIndex)
+	personalBlock := s.forecastPersonal(ctx, u, f, tomorrowIndex, week[0].Stale)
 	if record {
 		s.recordForecast(ctx, u, f, week, pred, personalPrediction, personalBlock, now)
 	}
@@ -266,7 +258,7 @@ func (s *Server) forecastCoreWithRecord(ctx context.Context, u *model.User, reco
 }
 
 // forecastPersonal — персональный блок для прогноза на завтра.
-func (s *Server) forecastPersonal(ctx context.Context, u *model.User, f *model.ForecastDay, tomorrowIndex float64) *model.Personal {
+func (s *Server) forecastPersonal(ctx context.Context, u *model.User, f *model.ForecastDay, tomorrowIndex float64, stale bool) *model.Personal {
 	var p *model.Personal
 	if u.BirthDate != nil && f.Astro != nil {
 		if ap, err := astro.PersonalFor(*u.BirthDate, tomorrowIndex, f.Astro); err == nil {
@@ -280,6 +272,13 @@ func (s *Server) forecastPersonal(ctx context.Context, u *model.User, f *model.F
 	if p == nil {
 		p = &model.Personal{}
 	}
-	applyML(p, tomorrowIndex, ml, wellbeing.NormFeatures(wellbeing.AggFromForecastDay(f), mlNorms(ml)))
+	quality := f.DayIndex.Coverage / 100
+	if stale {
+		quality *= 0.5
+	}
+	if f.ModelSpread != nil && *f.ModelSpread >= 10 {
+		quality *= 10 / (10 + *f.ModelSpread)
+	}
+	applyPersonalDay(p, tomorrowIndex, ml, wellbeing.AggFromForecastDay(f), f.ForecastWeather.Date, quality)
 	return p
 }

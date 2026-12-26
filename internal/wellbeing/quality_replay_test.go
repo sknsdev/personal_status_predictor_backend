@@ -62,9 +62,18 @@ func TestIssuedReplay(t *testing.T) {
 		// Late submission for an earlier target must not enter baselines before its receipt.
 		{RatedFor: "2026-12-18", Value: 10, FirstReceivedAt: issue2.Add(time.Hour)},
 	}
+	base, personal, drift := 82.0, 72.0, 4.0
+	forecasts[0].DayIndex = &base
+	forecasts[0].PersonalDayIndex = &personal
+	forecasts[0].PersonalMaxDrift = &drift
 	got := IssuedReplay(forecasts, ratings)
 	if got == nil {
 		t.Fatal("nil replay")
+	}
+	a := got.PersonalAudit
+	if a == nil || a.ComparableCount != 1 || a.PersonalGain == nil || *a.PersonalGain != 0.5 ||
+		a.RefreshedDays != 1 || a.MeanMaxDrift == nil || *a.MeanMaxDrift != drift {
+		t.Fatalf("unexpected personal audit: %+v", a)
 	}
 	if got.Count != 4 || got.HorizonDays != 1 {
 		t.Fatalf("count/horizon = %d/%d", got.Count, got.HorizonDays)

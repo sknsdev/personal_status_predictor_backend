@@ -1845,12 +1845,40 @@ components:
         user_id: { type: string, pattern: '^[0-9]+$' }
         api_token: { type: string }
 
+    IssuedIndexMetrics:
+      type: object
+      required: [count, mae, bias]
+      properties:
+        count: { type: integer }
+        mae: { type: number }
+        bias: { type: number }
+        mean_baseline_mae: { type: number }
+        last_baseline_mae: { type: number }
+        direction_accuracy: { type: number }
+        low_day_recall: { type: number }
+        relative_gain_vs_mean: { type: number }
+        relative_gain_vs_last: { type: number }
+        relative_gain_vs_prediction: { type: number }
+    PersonalAudit:
+      type: object
+      required: [comparable_count, refreshed_days]
+      properties:
+        day_index: { $ref: '#/components/schemas/IssuedIndexMetrics' }
+        personal_day_index: { $ref: '#/components/schemas/IssuedIndexMetrics' }
+        comparable_count: { type: integer }
+        personal_gain_vs_day_index: { type: number, description: "1 − MAE личного индекса / MAE базового индекса на общих датах" }
+        refreshed_days: { type: integer }
+        mean_max_drift: { type: number, description: "Среднее максимальное отклонение от первой выдачи в дни с обновлениями" }
     Checklist:
       type: object
       required: [consent, symptoms]
       additionalProperties: false
       properties:
         consent: { type: boolean, const: true }
+        stress: { type: [integer, "null"], minimum: 0, maximum: 100 }
+        fatigue: { type: [integer, "null"], minimum: 0, maximum: 100 }
+        physical_activity: { type: [integer, "null"], minimum: 0, maximum: 100 }
+        mood: { type: [integer, "null"], minimum: 0, maximum: 100 }
         symptoms:
           type: array
           uniqueItems: true
@@ -1877,6 +1905,10 @@ components:
             properties:
               date: { type: string, format: date }
               submitted: { type: string, format: date }
+              stress: { type: [integer, "null"], minimum: 0, maximum: 100 }
+              fatigue: { type: [integer, "null"], minimum: 0, maximum: 100 }
+              physical_activity: { type: [integer, "null"], minimum: 0, maximum: 100 }
+              mood: { type: [integer, "null"], minimum: 0, maximum: 100 }
               symptoms: { type: array, items: { type: string } }
               circumstances: { type: array, items: { type: string } }
     TriggerReport:
@@ -2310,6 +2342,15 @@ components:
         moon_harmony: { type: string, enum: [harmonious, tense], description: Стихия Луны vs стихия натального Солнца }
         delta: { type: number, description: "Фактическая личная поправка без астрологии" }
         personal_day_index: { type: number, minimum: 0, maximum: 100, description: clamp(day_index + delta) }
+        ml_factors:
+          type: array
+          description: Вклады признаков регрессии в итоговую поправку с учётом округления и границ шкалы
+          items:
+            type: object
+            required: [name, delta]
+            properties:
+              name: { type: string }
+              delta: { type: number }
         ml_delta: { type: number, description: "Личная ML-поправка: индивидуальная чувствительность к отклонениям от норм (давление/температура/воздух/геомагнитика), до ограничения итоговой оценки шкалой 0–100" }
         ml_samples: { type: integer, description: "Число обучающих пар «оценка ↔ её день» (гейт n_obs >= 4)" }
         ml_confidence: { type: string, enum: [none, low, medium, high], description: "Доверие: none < 8 пар или Trust=0; растёт с n и hold-out R²" }
@@ -2596,6 +2637,7 @@ components:
           type: object
           description: Проверка реально выданных прогнозов (из архива) на днях, где уже есть оценки
           properties:
+            personal_audit: { $ref: '#/components/schemas/PersonalAudit' }
             count: { type: integer }
             horizon_days: { type: integer, description: "Горизонт выданного прогноза в днях (обычно 1 — накануне)" }
             mae: { type: number }

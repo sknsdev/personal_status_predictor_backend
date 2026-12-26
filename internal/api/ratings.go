@@ -78,6 +78,7 @@ func (s *Server) postRating(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.featureCache.invalidate(id)
+	s.invalidateML(id)
 	writeJSON(w, http.StatusCreated, rt)
 }
 

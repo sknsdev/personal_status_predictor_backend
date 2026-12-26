@@ -85,7 +85,7 @@ func (s *Server) recordForecast(ctx context.Context, u *model.User, f *model.For
 	}
 }
 
-func (s *Server) issuedForecastReplay(ctx context.Context, u *model.User) *model.IssuedReplayMetrics {
+func (s *Server) issuedForecastReplay(ctx context.Context, u *model.User) *model.IssuedReplayReport {
 	if s.store == nil {
 		return nil
 	}
@@ -102,14 +102,18 @@ func (s *Server) issuedForecastReplay(ctx context.Context, u *model.User) *model
 	}
 	forecasts := make([]wellbeing.IssuedForecast, 0, len(rows))
 	for _, row := range rows {
+		dayIndex := row.DayIndex
 		forecasts = append(forecasts, wellbeing.IssuedForecast{
-			TargetDate:  row.TargetDate,
-			IssuedOn:    row.IssuedOn,
-			IssuedAt:    row.IssuedAt,
-			HorizonDays: row.HorizonDays,
-			Predicted:   row.Predicted,
-			RangeLow:    row.RangeLow,
-			RangeHigh:   row.RangeHigh,
+			TargetDate:       row.TargetDate,
+			IssuedOn:         row.IssuedOn,
+			IssuedAt:         row.IssuedAt,
+			HorizonDays:      row.HorizonDays,
+			Predicted:        row.Predicted,
+			RangeLow:         row.RangeLow,
+			RangeHigh:        row.RangeHigh,
+			DayIndex:         &dayIndex,
+			PersonalDayIndex: archivedPersonalDayIndex(row.Payload),
+			PersonalMaxDrift: row.PersonalMaxDrift,
 		})
 	}
 	actual := make([]wellbeing.IssuedRating, 0, len(ratings))
@@ -121,4 +125,19 @@ func (s *Server) issuedForecastReplay(ctx context.Context, u *model.User) *model
 		})
 	}
 	return wellbeing.IssuedReplay(forecasts, actual)
+}
+
+func archivedPersonalDayIndex(payload []byte) *float64 {
+	if len(payload) == 0 {
+		return nil
+	}
+	var archived struct {
+		Personal *struct {
+			PersonalDayIndex *float64 `json:"personal_day_index"`
+		} `json:"personal"`
+	}
+	if err := json.Unmarshal(payload, &archived); err != nil || archived.Personal == nil {
+		return nil
+	}
+	return archived.Personal.PersonalDayIndex
 }

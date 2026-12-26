@@ -29,6 +29,15 @@ type mlEntry struct {
 	at time.Time
 }
 
+func (s *Server) invalidateML(id int64) {
+	s.mlMu.Lock()
+	defer s.mlMu.Unlock()
+	if s.mlCache == nil {
+		s.mlCache = make(map[int64]mlEntry)
+	}
+	s.mlCache[id] = mlEntry{at: time.Now()}
+}
+
 // mlFor — личная модель пользователя из кэша (или пересборка).
 // Ошибки БД не паникуют: возвращается пустая модель с Trust=0,
 // ml_delta просто обнуляется — ответ не ломается.
@@ -38,7 +47,8 @@ func (s *Server) mlFor(ctx context.Context, u *model.User) *wellbeing.ResidualMo
 	}
 	now := time.Now()
 	s.mlMu.Lock()
-	if e, ok := s.mlCache[u.ID]; ok && now.Sub(e.at) < mlCacheTTL {
+	loc := userLocation(u.Timezone)
+	if e, ok := s.mlCache[u.ID]; ok && e.m != nil && now.Sub(e.at) < mlCacheTTL && e.at.In(loc).Format(time.DateOnly) == now.In(loc).Format(time.DateOnly) {
 		s.mlMu.Unlock()
 		return e.m
 	}
@@ -50,7 +60,9 @@ func (s *Server) mlFor(ctx context.Context, u *model.User) *wellbeing.ResidualMo
 	if s.mlCache == nil {
 		s.mlCache = make(map[int64]mlEntry)
 	}
-	s.mlCache[u.ID] = mlEntry{m: m, at: now}
+	if !s.mlCache[u.ID].at.After(now) {
+		s.mlCache[u.ID] = mlEntry{m: m, at: now}
+	}
 	s.mlMu.Unlock()
 	return m
 }
@@ -65,30 +77,75 @@ func (s *Server) buildML(ctx context.Context, u *model.User) *wellbeing.Residual
 	}
 
 	// история дней за 30 дней — персональные скользящие нормы
-	since := time.Now().UTC().AddDate(0, 0, -30).Format("2006-01-02")
+	now := time.Now().In(userLocation(u.Timezone))
+	today := now.Format(time.DateOnly)
+	since := now.AddDate(0, 0, -maxFeatureDays-3).Format(time.DateOnly)
 	hist, err := s.store.DayRollups(ctx, u.ID, since)
 	if err != nil {
 		log.Printf("ml: day rollups user %d: %v", u.ID, err)
 		hist = nil
 	}
-	aggs := make([]wellbeing.DayAgg, 0, len(hist))
+	history := make(map[string]wellbeing.DayAgg)
+	aggs := make([]wellbeing.DayAgg, 0, 30)
+	start := now.AddDate(0, 0, -30).Format(time.DateOnly)
 	for _, r := range hist {
-		aggs = append(aggs, rollupAgg(r))
+		if r.LocalDay >= today {
+			continue
+		}
+		history[r.LocalDay] = rollupAgg(r)
+		if r.LocalDay >= start && r.PressureMean > 0 {
+			aggs = append(aggs, rollupAgg(r))
+		}
+	}
+	diary := make(map[string]model.DiaryDay)
+	entries, err := s.store.Diary(ctx, u.ID, maxFeatureDays)
+	if err != nil {
+		log.Printf("ml: diary user %d: %v", u.ID, err)
+	}
+	for _, entry := range entries {
+		diary[entry.Date] = entry
 	}
 
 	norms := wellbeing.BuildNorms(aggs, s.lastClimate(ctx, u.ID))
 
 	pairs := make([]wellbeing.ResidualPair, 0, len(rows))
 	for _, row := range rows {
-		if row.Rollup.DayIndex == nil {
-			continue // день без посчитанного day_index — не пара
+		var c model.Conditions
+		var index float64
+		var agg wellbeing.DayAgg
+		if json.Unmarshal(row.Payload, &c) == nil && c.DayIndex != nil && c.Weather != nil {
+			index = c.DayIndex.Score
+			agg = wellbeing.AggFromConditions(&c)
+		} else if row.Rollup.DayIndex != nil {
+			index = float64(*row.Rollup.DayIndex)
+			agg = rollupAgg(row.Rollup)
+		} else {
+			continue
 		}
 		pairs = append(pairs, wellbeing.ResidualPair{
-			X:     wellbeing.NormFeatures(rollupAgg(row.Rollup), norms),
-			Resid: float64(row.Value) - float64(*row.Rollup.DayIndex),
+			Day: row.Rollup.LocalDay, Submitted: row.Submitted,
+			Index: index,
+			X:     wellbeing.PersonalFeatures(agg, norms, row.Rollup.LocalDay, history, diary),
+			Resid: float64(row.Value) - index,
 		})
 	}
-	return wellbeing.CalibrateResiduals(pairs, norms)
+	m := wellbeing.CalibrateResiduals(pairs, norms)
+	m.History, m.Diary = history, diary
+	m.FeatureNames = wellbeing.PersonalFeatureNames
+	return m
+}
+
+func applyPersonalDay(p *model.Personal, index float64, ml *wellbeing.ResidualModel, agg wellbeing.DayAgg, date string, quality float64) {
+	m := ml.ForDay(date, quality)
+	if m == nil {
+		applyML(p, index, nil, nil)
+		return
+	}
+	x := []float64{1, index}
+	if !m.LevelOnly {
+		x = wellbeing.PersonalFeatures(agg, m.Norms, date, m.History, m.Diary)
+	}
+	applyML(p, index, m, x)
 }
 
 // lastClimate — климатическая норма из последнего снапшота пользователя
@@ -134,6 +191,7 @@ func applyML(p *model.Personal, dayIndex float64, m *wellbeing.ResidualModel, x 
 	p.Delta = 0
 	p.PersonalDayIndex = dayIndex
 	p.MlConfidence = "none"
+	p.MLFactors = nil
 	if m == nil {
 		return
 	}
@@ -144,6 +202,7 @@ func applyML(p *model.Personal, dayIndex float64, m *wellbeing.ResidualModel, x 
 	p.NormMode = m.Norms.PressureMode
 	p.Delta = round1(clampF(p.MlDelta, -dayIndex, 100-dayIndex))
 	p.PersonalDayIndex = round1(clampF(dayIndex+p.Delta, 0, 100))
+	p.MLFactors = m.ExplainResidual(x, p.Delta)
 }
 
 func clampF(v, lo, hi float64) float64 {

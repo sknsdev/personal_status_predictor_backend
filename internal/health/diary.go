@@ -64,7 +64,9 @@ func Valid(c model.Checklist) bool {
 		}
 		return true
 	}
-	return c.Consent && c.Symptoms != nil && valid(c.Symptoms, symptoms) && valid(c.Circumstances, circumstances)
+	validScore := func(v *int) bool { return v == nil || (*v >= 0 && *v <= 100) }
+	return c.Consent && c.Symptoms != nil && valid(c.Symptoms, symptoms) && valid(c.Circumstances, circumstances) &&
+		validScore(c.Stress) && validScore(c.Fatigue) && validScore(c.PhysicalActivity) && validScore(c.Mood)
 }
 
 type Trigger struct {

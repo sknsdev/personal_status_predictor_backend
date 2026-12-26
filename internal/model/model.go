@@ -246,6 +246,7 @@ type Astro struct {
 
 // Personal содержит справочные сведения и независимую оценку физического состояния.
 type Personal struct {
+	MLFactors        []IndexFactor `json:"ml_factors,omitempty"`
 	SunSign          string        `json:"sun_sign"`
 	SunLongitude     float64       `json:"sun_longitude"`       // натальная долгота Солнца, 0..360
 	Aspects          []AstroAspect `json:"aspects,omitempty"`   // транзиты к натальному Солнцу (B = "Sun")

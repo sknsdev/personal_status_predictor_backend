@@ -3,9 +3,34 @@ package store
 import (
 	"crypto/sha256"
 	"errors"
+	"psp/internal/model"
 	"testing"
 	"time"
 )
+
+func TestDiaryContextIntegration(t *testing.T) {
+	st, ctx := isolatedRollupStore(t)
+	u, err := st.CreateUser(ctx, "diary", 0, 0, "UTC", "en", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	date := time.Now().UTC().Format(time.DateOnly)
+	zero, high := 0, 100
+	check := model.Checklist{Consent: true, Symptoms: []string{}, Stress: &zero, Mood: &high}
+	if err := st.SaveDiary(ctx, u.ID, date, check); err != nil {
+		t.Fatal(err)
+	}
+	days, err := st.Diary(ctx, u.ID, 2)
+	if err != nil || len(days) != 1 || days[0].Stress == nil || *days[0].Stress != 0 || days[0].Mood == nil || *days[0].Mood != 100 || days[0].Fatigue != nil {
+		t.Fatal(days, err)
+	}
+	if err := st.DeleteDiary(ctx, u.ID, date); err != nil {
+		t.Fatal(err)
+	}
+	if days, err = st.Diary(ctx, u.ID, 2); err != nil || len(days) != 0 {
+		t.Fatal(days, err)
+	}
+}
 
 func TestRatingTargetDayRevisionsAndIdempotencyIntegration(t *testing.T) {
 	st, ctx := isolatedRollupStore(t)
@@ -91,12 +116,14 @@ func TestForecastArchiveAndTelegramSessionIntegration(t *testing.T) {
 		IssuedAt: time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC), HorizonDays: 1,
 		AlgorithmVersion: "forecast-v1", Method: "index_shift", Predicted: 65,
 		Confidence: "medium", RangeLow: 50, RangeHigh: 80, DayIndex: 70,
-		Coverage: 85, ModelSpread: &spread, Payload: []byte(`{"v":1}`),
+		Coverage: 85, ModelSpread: &spread, Payload: []byte(`{"personal":{"personal_day_index":71}}`),
 	}
 	if err := st.ArchiveForecast(ctx, row); err != nil {
 		t.Fatal(err)
 	}
 	row.Predicted = 99
+	row.IssuedAt = row.IssuedAt.Add(time.Hour)
+	row.Payload = []byte(`{"personal":{"personal_day_index":58}}`)
 	if err := st.ArchiveForecast(ctx, row); err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +132,9 @@ func TestForecastArchiveAndTelegramSessionIntegration(t *testing.T) {
 		t.Fatalf("archive = %+v, %v", rows, err)
 	}
 
+	if rows[0].PersonalMaxDrift == nil || *rows[0].PersonalMaxDrift != 13 {
+		t.Fatal("expected a 13-point change from the first personal forecast")
+	}
 	code := sha256.Sum256([]byte("K7M4P2QX"))
 	session := sha256.Sum256([]byte("session-token"))
 	if err := st.CreateTelegramLink(ctx, u.ID, code[:], time.Now().UTC().Add(time.Minute)); err != nil {

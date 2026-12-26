@@ -1,7 +1,7 @@
 # AGENTS.md — карта контекста PSP
 
 > Назначение файла: за 5–10 минут ввести нового агента (или человека) в проект без чтения всего кода.
-> Карта актуальна для кода с миграциями 001–013. Если правите код, обновляйте затронутые разделы.
+> Карта актуальна для кода с миграциями 001–015. Если правите код, обновляйте затронутые разделы.
 > Контракты API описаны в `internal/api/openapi.yaml`, формулы и примеры запросов в `README.md`.
 
 ## 1. Что за проект
@@ -100,7 +100,7 @@ PSP_CROSSCHECK=1       go test -count=1 -v ./internal/astro -run TestCrossCheckP
 Три **разных** набора признаков — не путать:
 1. `wellbeing/predict.go` — 16 жёстко закодированных признаков последнего снимка дня (обучение на `TrainingSamples`, прогноз через `FeaturesFromForecast`).
 2. `internal/features` — ~60+ словарных ключей из почасовых снапшотов (`FeatureHistory`), используются `sensitivity`, `personalpredict`, `health`.
-3. `wellbeing/norms.go` — 12 нормированных признаков (`NormFeatures`) для `ResidualModel`, строятся из `day_conditions` и `BuildNorms`.
+3. `wellbeing/norms.go` — `PersonalFeatures` расширяет 12 признаков `NormFeatures` восемью признаками за прошлые сутки и три дня. Пропуски дополнительных признаков обозначаются NaN.
 
 ## 5. Подсистемы
 
@@ -185,8 +185,10 @@ PSP_CROSSCHECK=1       go test -count=1 -v ./internal/astro -run TestCrossCheckP
    - при успехе перезаписывает `prediction`: `method="sensitivity_regression"`, `confidence="low"`, range = `±max(15, ceil(1.5*MAE))`. `personal_prediction` присутствует всегда (с `reason`: `validated` / `no_reliable_factors` / `insufficient_history` / `insufficient_validation` / `no_validation_gain` / `uncertain_forecast` / `invalid_estimate` и т.п.).
 3. **`wellbeing.ResidualModel`** (`residual.go` + `norms.go`, `api/personal_ml.go`) — поправка к индексу дня (`personal.personal_day_index`):
    - пары из `TrainingResiduals` (оценка + `day_conditions` с `day_index`, `n_obs≥4`), цель — `rating − day_index`; 12 признаков `NormFeatures` (bias, pressure_dev_user, pressure_trend, temp_dev_climate, humidity_dev, uv, wind, precip, pm25_dev, eaqi_dev, pollen_dev, kp_dev); нормы `BuildNorms` по последним ≤30 дням `day_conditions` (медианы давления/pm25/pollen, климатическая норма температуры; режимы давления `personal|blended|climate|default`).
-   - минимум 8 пар; hold-out `min(5, n/4)`; доверие `Trust = size·clamp01(R²/0.2)` только если ridge лучше и «без поправки», и «личного среднего остатка»; `size=(n−7)/9` до 16; допустим `OffsetOnly` при постоянном сдвиге |offset|≥3 и снижении ошибки ≥15% (Trust=size, confidence low).
+   - Только завершённые местные дни. Для индекса и признаков берётся один последний снимок с погодой и индексом, при отсутствии — rollup. Начиная с 8 пар проверяются до 20 дат по очереди. Для каждой нужны ≥6 предыдущих оценок, полученных до неё по `received_at`. Ridge требует ≥6 проверенных дат, положительного R² относительно среднего остатка на прошлом и выигрыша MAE >10% у обеих базовых оценок. Доверие зависит от размера истории, R² и числа проверок. Для OffsetOnly нужны ≥2 проверки, |offset|≥3 и выигрыш >15% у исходного индекса.
    - `applyML`: `delta` ограничен `[−dayIndex, 100−dayIndex]`, `personal_day_index = clamp(dayIndex + delta)`, в ответе `ml_delta`, `ml_samples`, `ml_confidence`, `norm_mode`.
+   - После ≥4 проверок модель личного уровня и чувствительности к индексу может заменить постоянный сдвиг при выигрыше MAE >15% у обоих ориентиров. Веса зависят от давности оценки (7/30/90 дней). Вклады признаков выдаются в `ml_factors`.
+   - Миграция 014 добавляет четыре необязательные оценки дневника (0–100), 015 сохраняет максимальное отклонение личного индекса от первой выдачи. Метрики доступны в `issued_replay.personal_audit`.
 4. **`sensitivity.Analyze`** (`sensitivity/profile.go`) — статистика связей по `features.Day`:
    - нужно ≥36 дат; split 70/30; для каждого признака и лага 0..3 подбираются 3 порога-квартили по train; эффект = разность средних (выше порога минус ниже/равно); p — знаковый тест по 4-дневным блокам; поправка Бонферрони ×12 (3 порога × 4 лага), затем BH по всем признакам; `reliable` = q≤0.05, стабильность направления, validation-эффект ≥1 и направление совпадает, прирост MAE ≥0.5 на train, |effect|≥2.
    - validation: нужны ≥8 тестовых дней и ≥3 в каждой группе; block-bootstrap интервал (500 ресэмплов 4-дневных блоков, ≥10 блоков и ≥475 валидных); сортировка reliable → prediction_gain → feature. Используется в `/sensitivity-profile`, `personalpredict`, `health`.
