@@ -117,6 +117,7 @@ func (s *Server) snapshotUser(ctx context.Context, u model.User) bool {
 		return false // свежий снапшот уже есть
 	}
 	conds := s.agg.Conditions(ctx, u.Latitude, u.Longitude)
+	s.attachPersonal(ctx, &u, conds)
 	payload, err := json.Marshal(conds)
 	if err != nil {
 		return false

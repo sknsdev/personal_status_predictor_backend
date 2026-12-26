@@ -401,12 +401,21 @@ type PlanningIndex struct {
 // WeeklyForecastDay pairs the stable planning index with the latest forecast.
 // A date without a usable forecast still has a row.
 type WeeklyForecastDay struct {
-	Date       string         `json:"date"`
-	DayIndex   *DayIndex      `json:"day_index,omitempty"`
-	ModelRange *ForecastRange `json:"model_range,omitempty"`
-	UpdatedAt  *time.Time     `json:"updated_at,omitempty"`
-	Stale      bool           `json:"stale"`
-	Plan       *PlanningIndex `json:"plan,omitempty"`
+	Date             string         `json:"date"`
+	DayIndex         *DayIndex      `json:"day_index,omitempty"`
+	ModelRange       *ForecastRange `json:"model_range,omitempty"`
+	UpdatedAt        *time.Time     `json:"updated_at,omitempty"`
+	Stale            bool           `json:"stale"`
+	Plan             *PlanningIndex `json:"plan,omitempty"`
+	PersonalDayIndex *float64       `json:"personal_day_index,omitempty"`
+}
+
+// PreviousDay describes one completed local day before today in the forecast
+// payload: its last usable day index and the personal index for that day.
+type PreviousDay struct {
+	Date             string    `json:"date"`
+	DayIndex         *DayIndex `json:"day_index,omitempty"`
+	PersonalDayIndex *float64  `json:"personal_day_index,omitempty"`
 }
 
 // Exposure — сводка почасовых данных местного дня. nil означает пропуск.

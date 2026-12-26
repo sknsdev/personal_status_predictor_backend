@@ -2563,6 +2563,15 @@ components:
         updated_at: { type: string, format: date-time }
         stale: { type: boolean, description: Последний доступный индекс используется после сбоя или потери покрытия }
         plan: { $ref: "#/components/schemas/PlanningIndex" }
+        personal_day_index: { type: number, minimum: 0, maximum: 100, description: "Персональный индекс для показанного индекса дня (plan.day_index, если есть план, иначе day_index); отсутствует, если нет персональных данных" }
+
+    PreviousDay:
+      type: object
+      required: [date]
+      properties:
+        date: { type: string, format: date }
+        day_index: { $ref: "#/components/schemas/DayIndex" }
+        personal_day_index: { type: number, minimum: 0, maximum: 100, description: "Персональный индекс для этого прошедшего дня по текущей модели" }
 
     PlanningDataQuality:
       type: object
@@ -2627,10 +2636,16 @@ components:
         tomorrow: { $ref: "#/components/schemas/ForecastDay" }
         week:
           type: array
-          description: Семь местных календарных дат, начиная с завтра. Для каждой даты доступен текущий индекс и фиксированная на день оценка для планирования.
+          description: Семь местных календарных дат, начиная с завтра. Для каждой даты доступен текущий индекс, персональный индекс и фиксированная на день оценка для планирования.
           minItems: 7
           maxItems: 7
           items: { $ref: "#/components/schemas/WeeklyForecastDay" }
+        previous_days:
+          type: array
+          description: Позавчера и вчера по местному календарю (от старого к новому) с последним пригодным индексом дня и персональным индексом.
+          minItems: 2
+          maxItems: 2
+          items: { $ref: "#/components/schemas/PreviousDay" }
         personal: { $ref: "#/components/schemas/Personal", description: Личная оценка на завтра и справочные сведения }
         planning_windows: { $ref: "#/components/schemas/PlanningWindows" }
         issued_replay:

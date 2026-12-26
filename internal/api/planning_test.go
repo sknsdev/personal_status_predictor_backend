@@ -50,7 +50,7 @@ func TestOpenAPIIncludesPlanningAndOfficialAlerts(t *testing.T) {
 	if !ok || path["get"] == nil {
 		t.Fatal("openapi.yaml lacks GET /api/v1/planning-windows")
 	}
-	for _, schema := range []string{"OfficialAlert", "OfficialAlerts", "PlanningWindows", "PlanningWindow", "PlanningMetrics", "PlanningDataQuality"} {
+	for _, schema := range []string{"OfficialAlert", "OfficialAlerts", "PlanningWindows", "PlanningWindow", "PlanningMetrics", "PlanningDataQuality", "PreviousDay"} {
 		if _, ok := spec.Components.Schemas[schema]; !ok {
 			t.Errorf("openapi.yaml lacks schema %s", schema)
 		}
@@ -60,5 +60,16 @@ func TestOpenAPIIncludesPlanningAndOfficialAlerts(t *testing.T) {
 	}
 	if _, ok := spec.Components.Schemas["ForecastResponse"].Properties["planning_windows"]; !ok {
 		t.Error("ForecastResponse schema lacks planning_windows")
+	}
+	if _, ok := spec.Components.Schemas["WeeklyForecastDay"].Properties["personal_day_index"]; !ok {
+		t.Error("WeeklyForecastDay schema lacks personal_day_index")
+	}
+	if _, ok := spec.Components.Schemas["ForecastResponse"].Properties["previous_days"]; !ok {
+		t.Error("ForecastResponse schema lacks previous_days")
+	}
+	for _, field := range []string{"date", "day_index", "personal_day_index"} {
+		if _, ok := spec.Components.Schemas["PreviousDay"].Properties[field]; !ok {
+			t.Errorf("PreviousDay schema lacks %s", field)
+		}
 	}
 }

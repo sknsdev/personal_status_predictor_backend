@@ -191,7 +191,7 @@ func (s *Server) forecastCoreWithRecord(ctx context.Context, u *model.User, reco
 		})
 	}
 
-	f, week, planning, err := s.agg.WeeklyForecastWithPlanning(ctx, u.Latitude, u.Longitude)
+	f, week, details, planning, err := s.agg.WeeklyForecastDetailsWithPlanning(ctx, u.Latitude, u.Longitude)
 	if err != nil {
 		return nil, errForecastSource
 	}
@@ -231,7 +231,10 @@ func (s *Server) forecastCoreWithRecord(ctx context.Context, u *model.User, reco
 		pred.Confidence = "very_low"
 	}
 	now := time.Now().UTC()
+	ml := s.mlFor(ctx, u)
 	personalBlock := s.forecastPersonal(ctx, u, f, tomorrowIndex, week[0].Stale)
+	attachWeekPersonal(u, week, details, ml)
+	previous := s.previousDays(ctx, u, ml)
 	if record {
 		s.recordForecast(ctx, u, f, week, pred, personalPrediction, personalBlock, now)
 	}
@@ -243,6 +246,7 @@ func (s *Server) forecastCoreWithRecord(ctx context.Context, u *model.User, reco
 		"model":               info,
 		"tomorrow":            f,
 		"week":                week,
+		"previous_days":       previous,
 		"planning_windows":    planning,
 	}
 	if replay := s.issuedForecastReplay(ctx, u); replay != nil {

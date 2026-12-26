@@ -54,12 +54,16 @@ func TestWeeklyForecastDatesAndAirCoverage(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
 	})
-	tomorrow, week, err := a.WeeklyForecast(t.Context(), 55.75, 37.62)
+	tomorrow, week, details, _, err := a.WeeklyForecastDetailsWithPlanning(t.Context(), 55.75, 37.62)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(week) != planningDays || tomorrow.ForecastWeather.Date != dates[1] || tomorrow.AQForecast == nil || tomorrow.Astro == nil {
 		t.Fatalf("unexpected tomorrow or week: %+v %+v", tomorrow, week)
+	}
+	if len(details) != planningDays || details[0] == nil || details[0].DayIndex != tomorrow.DayIndex ||
+		details[1] == nil || details[1].ForecastWeather.Date != dates[2] {
+		t.Fatalf("week details should align with week rows: %+v", details)
 	}
 	target := today.AddDate(0, 0, 1)
 	noon := time.Date(target.Year(), target.Month(), target.Day(), 12, 0, 0, 0, loc)

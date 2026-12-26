@@ -60,24 +60,39 @@ func (a *Aggregator) WeeklyForecast(ctx context.Context, lat, lon float64) (*mod
 // WeeklyForecastWithPlanning returns tomorrow's forecast, the seven-day plan
 // and the hourly planning windows built from the same cached forecast week.
 func (a *Aggregator) WeeklyForecastWithPlanning(ctx context.Context, lat, lon float64) (*model.ForecastDay, []model.WeeklyForecastDay, *model.PlanningWindows, error) {
+	tomorrow, days, _, planning, err := a.WeeklyForecastDetailsWithPlanning(ctx, lat, lon)
+	return tomorrow, days, planning, err
+}
+
+// WeeklyForecastDetailsWithPlanning returns the seven-day plan together with
+// the detailed forecast behind each weekly row (nil when that date has no
+// current forecast). All values come from the same cached refresh.
+func (a *Aggregator) WeeklyForecastDetailsWithPlanning(ctx context.Context, lat, lon float64) (*model.ForecastDay, []model.WeeklyForecastDay, []*model.ForecastDay, *model.PlanningWindows, error) {
 	w, err := a.forecastWeekAt(ctx, lat, lon)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if w.days[0].forecast == nil {
-		return nil, nil, nil, errors.New("weather forecast unavailable for tomorrow")
+		return nil, nil, nil, nil, errors.New("weather forecast unavailable for tomorrow")
 	}
 	days := make([]model.WeeklyForecastDay, len(w.days))
+	details := make([]*model.ForecastDay, len(w.days))
 	for i, day := range w.days {
 		days[i] = day.summary
+		if day.forecast == nil {
+			continue
+		}
+		detail := *day.forecast
+		details[i] = &detail
 	}
 	tomorrow := *w.days[0].forecast
 	noon, err := time.ParseInLocation("2006-01-02T15:04", days[0].Date+"T12:00", w.location)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	tomorrow.Astro = astro.Compute(noon.UTC())
-	return &tomorrow, days, w.planning(time.Now()), nil
+	details[0] = &tomorrow
+	return &tomorrow, days, details, w.planning(time.Now()), nil
 }
 
 // PlanningWindows returns planning windows for the next 48h from the cached
