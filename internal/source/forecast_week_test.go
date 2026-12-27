@@ -12,6 +12,7 @@ import (
 	"psp/internal/astro"
 	"psp/internal/config"
 	"psp/internal/model"
+	"psp/internal/wellbeing"
 )
 
 func TestWeeklyForecastDatesAndAirCoverage(t *testing.T) {
@@ -73,6 +74,9 @@ func TestWeeklyForecastDatesAndAirCoverage(t *testing.T) {
 	for i, entry := range week {
 		if entry.Date != dates[i+1] || entry.DayIndex == nil || entry.Plan == nil || entry.Stale {
 			t.Fatalf("unexpected entry for day %d: %+v", i+1, entry)
+		}
+		if entry.Plan.DayIndex.Band != wellbeing.BandForScore(entry.Plan.DayIndex.Score) {
+			t.Fatalf("plan band for day %d does not match normalized score: %+v", i+1, entry.Plan.DayIndex)
 		}
 	}
 	if week[0].DayIndex != tomorrow.DayIndex || week[0].DayIndex.Coverage != week[1].DayIndex.Coverage+15 {

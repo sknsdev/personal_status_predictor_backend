@@ -73,6 +73,7 @@ func attachWeekPersonal(u *model.User, week []model.WeeklyForecastDay, details [
 type previousDayState struct {
 	conditions *model.Conditions
 	stored     *model.Personal
+	validScore bool
 }
 
 // previousDays returns the two completed local days before today (oldest
@@ -130,6 +131,7 @@ func buildPreviousDays(u *model.User, ml *wellbeing.ResidualModel, loc *time.Loc
 		if c.DayIndex != nil {
 			copied := c
 			st.conditions = &copied
+			st.validScore = dayIndexScoreValid(o.Payload)
 		}
 	}
 
@@ -148,10 +150,11 @@ func buildPreviousDays(u *model.User, ml *wellbeing.ResidualModel, loc *time.Loc
 				states[row.LocalDay].conditions = &model.Conditions{
 					DayIndex: &model.DayIndex{
 						Score:   score,
-						Band:    bandForScore(score),
+						Band:    wellbeing.BandForScore(score),
 						Factors: []model.IndexFactor{},
 					},
 				}
+				states[row.LocalDay].validScore = true
 			}
 		}
 	}
@@ -165,7 +168,11 @@ func buildPreviousDays(u *model.User, ml *wellbeing.ResidualModel, loc *time.Loc
 			continue
 		}
 		idx := st.conditions.DayIndex
-		out[i].DayIndex = idx
+		if st.validScore {
+			out[i].DayIndex = reclassifyDayIndex(idx)
+		} else {
+			out[i].DayIndex = idx
+		}
 		quality := idx.Coverage / 100
 		if quality == 0 && rollups[date].PressureMSL > 0 {
 			quality = 1
@@ -183,29 +190,4 @@ func buildPreviousDays(u *model.User, ml *wellbeing.ResidualModel, loc *time.Loc
 		}
 	}
 	return out
-}
-
-// bandForScore mirrors the day-index band boundaries for rollups that only
-// retain the numeric score.
-func bandForScore(score float64) string {
-	switch {
-	case score < 20:
-		return "extreme"
-	case score < 30:
-		return "very_poor"
-	case score < 40:
-		return "poor"
-	case score < 50:
-		return "adverse"
-	case score < 60:
-		return "fair"
-	case score < 70:
-		return "normal"
-	case score < 80:
-		return "good"
-	case score < 90:
-		return "very_good"
-	default:
-		return "excellent"
-	}
 }

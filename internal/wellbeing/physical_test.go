@@ -12,7 +12,7 @@ func TestColdWetDay(t *testing.T) {
 	c := &model.Conditions{Weather: &model.Weather{Temperature: 2, Humidity: 94, WindSpeed: 29, PrecipSum: 5, PressureMSL: 1013, DaylightSeconds: 36000, Exposure: &model.Exposure{Apparent: &feels, Sunshine: &sun, RainHours: 12}}}
 	di := DayQualityIndex(c)
 	t.Logf("cold wet day: %.1f %+v", di.Score, di.Factors)
-	if di.Score != 56.3 || di.Band != "fair" {
+	if di.Score != 56.3 || di.Band != "good" || di.Band != BandForScore(di.Score) {
 		t.Fatal(di)
 	}
 	before := FeaturesFromConditions(c)

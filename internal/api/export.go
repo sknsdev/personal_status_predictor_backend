@@ -54,7 +54,7 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 				strconv.Itoa(p.Value),
 				p.Note,
 				p.RatedAt.UTC().Format(time.RFC3339),
-				string(p.Payload),
+				string(reclassifyConditionsPayload(p.Payload)),
 			})
 		}
 		cw.Flush()
@@ -72,7 +72,7 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	items := make([]pair, 0, len(pairs))
 	for _, p := range pairs {
 		var c model.Conditions
-		if json.Unmarshal(p.Payload, &c) == nil {
+		if json.Unmarshal(reclassifyConditionsPayload(p.Payload), &c) == nil {
 			items = append(items, pair{RatedOn: p.RatedOn, RatedFor: p.RatedFor, Value: p.Value, Note: p.Note, RatedAt: p.RatedAt, Conditions: &c})
 		} else {
 			items = append(items, pair{RatedOn: p.RatedOn, RatedFor: p.RatedFor, Value: p.Value, Note: p.Note, RatedAt: p.RatedAt})

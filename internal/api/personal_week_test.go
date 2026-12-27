@@ -89,13 +89,13 @@ func TestBuildPreviousDaysSnapshotRollupAndFallback(t *testing.T) {
 		return store.Observation{ObservedAt: at, Payload: b}
 	}
 	weather := &model.Weather{Temperature: 10, TempMax: 15, TempMin: 5, PressureMSL: 1010, Humidity: 60}
-	score := func(v float64) *model.DayIndex {
-		return &model.DayIndex{Score: v, Coverage: 100, Factors: []model.IndexFactor{}}
+	score := func(v float64, band string) *model.DayIndex {
+		return &model.DayIndex{Score: v, Band: band, Coverage: 100, Factors: []model.IndexFactor{}}
 	}
 	day9 := time.Date(2026, 1, 9, 12, 0, 0, 0, loc)
 	rows := []store.Observation{
-		obs(day9, &model.Conditions{Weather: weather, DayIndex: score(55)}),
-		obs(day9.Add(8*time.Hour), &model.Conditions{Weather: weather, DayIndex: score(61)}),
+		obs(day9, &model.Conditions{Weather: weather, DayIndex: score(55, "fair")}),
+		obs(day9.Add(8*time.Hour), &model.Conditions{Weather: weather, DayIndex: score(61, "normal")}),
 		obs(day9.Add(10*time.Hour), &model.Conditions{Weather: weather, Personal: &model.Personal{PersonalDayIndex: 44}}),
 	}
 	rollupIndex := 65
@@ -112,15 +112,15 @@ func TestBuildPreviousDaysSnapshotRollupAndFallback(t *testing.T) {
 	}
 	// The last snapshot with a day index wins; a later snapshot lacking the
 	// index does not replace it.
-	if got[0].DayIndex == nil || got[0].DayIndex.Score != 61 {
-		t.Fatalf("previous day index = %+v, want score 61", got[0].DayIndex)
+	if got[0].DayIndex == nil || got[0].DayIndex.Score != 61 || got[0].DayIndex.Band != "good" {
+		t.Fatalf("previous day index = %+v, want score 61 / band good", got[0].DayIndex)
 	}
 	if got[0].PersonalDayIndex == nil || *got[0].PersonalDayIndex != 70 {
 		t.Fatalf("previous personal = %v, want 70", got[0].PersonalDayIndex)
 	}
 	// The day before yesterday falls back to the daily rollup when no usable
 	// snapshot exists.
-	if got[1].DayIndex == nil || got[1].DayIndex.Score != 65 || got[1].DayIndex.Band != "normal" {
+	if got[1].DayIndex == nil || got[1].DayIndex.Score != 65 || got[1].DayIndex.Band != "good" {
 		t.Fatalf("rollup day index = %+v", got[1].DayIndex)
 	}
 	if got[1].PersonalDayIndex == nil || *got[1].PersonalDayIndex != 70 {
@@ -138,15 +138,33 @@ func TestBuildPreviousDaysSnapshotRollupAndFallback(t *testing.T) {
 	}
 }
 
+func TestBuildPreviousDaysReclassifiesOnlyValidNumericScore(t *testing.T) {
+	loc := time.UTC
+	dates := []string{"2026-01-09", "2026-01-10"}
+	obs := []store.Observation{
+		{ObservedAt: time.Date(2026, 1, 9, 12, 0, 0, 0, loc), Payload: []byte(`{"day_index":{"score":null,"band":"fair","coverage":85}}`)},
+		{ObservedAt: time.Date(2026, 1, 10, 12, 0, 0, 0, loc), Payload: []byte(`{"day_index":{"score":0,"band":"fair","coverage":85}}`)},
+	}
+	got := buildPreviousDays(&model.User{ID: 1, Timezone: "UTC"}, nil, loc, dates, obs, nil)
+	if len(got) != 2 || got[0].DayIndex == nil || got[0].DayIndex.Band != "fair" {
+		t.Fatalf("null score snapshot must preserve band: %+v", got)
+	}
+	if got[1].DayIndex == nil || got[1].DayIndex.Band != "extreme" {
+		t.Fatalf("real zero score must be reclassified: %+v", got[1].DayIndex)
+	}
+}
+
 func TestBandForScore(t *testing.T) {
 	cases := map[float64]string{
-		0: "extreme", 19.9: "extreme", 20: "very_poor", 35: "poor",
-		45: "adverse", 55: "fair", 65: "normal", 75: "good",
-		85: "very_good", 95: "excellent",
+		0: "extreme", 9.9: "extreme", 10: "very_poor", 19.9: "very_poor",
+		20: "poor", 29.9: "poor", 30: "adverse", 39.9: "adverse",
+		40: "fair", 44.9: "fair", 45: "normal", 50: "normal", 54.9: "normal",
+		55: "good", 69.9: "good", 70: "very_good", 84.9: "very_good",
+		85: "excellent", 95: "excellent",
 	}
 	for score, want := range cases {
-		if got := bandForScore(score); got != want {
-			t.Errorf("bandForScore(%v) = %q, want %q", score, got, want)
+		if got := wellbeing.BandForScore(score); got != want {
+			t.Errorf("BandForScore(%v) = %q, want %q", score, got, want)
 		}
 	}
 }

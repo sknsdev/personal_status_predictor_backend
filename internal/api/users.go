@@ -216,7 +216,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]item, 0, len(obs))
 	for _, o := range obs {
-		items = append(items, item{ID: o.ID, ObservedAt: o.ObservedAt, Latitude: o.Latitude, Longitude: o.Longitude, Conditions: o.Payload})
+		items = append(items, item{ID: o.ID, ObservedAt: o.ObservedAt, Latitude: o.Latitude, Longitude: o.Longitude, Conditions: reclassifyConditionsPayload(o.Payload)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user_id": id,

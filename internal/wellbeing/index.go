@@ -155,7 +155,7 @@ func coreIndex(v coreVals) *model.DayIndex {
 		pen("geomagnetic_kp", float64(v.storm))
 	}
 	out.Score = float64(total) / 10
-	out.Band = []string{"extreme", "extreme", "very_poor", "poor", "adverse", "fair", "normal", "good", "very_good", "excellent", "excellent"}[total/100]
+	out.Band = BandForScore(out.Score)
 	switch {
 	case len(quality.Missing) == 0:
 		quality.Status = "complete"

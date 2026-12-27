@@ -2248,7 +2248,10 @@ components:
           type: object
           additionalProperties: { type: number, minimum: 0, maximum: 100 }
         coverage: { type: number, minimum: 0, maximum: 100, description: Сумма весов доступных групп }
-        band: { type: string, enum: [extreme, very_poor, poor, adverse, fair, normal, good, very_good, excellent] }
+        band:
+          type: string
+          enum: [extreme, very_poor, poor, adverse, fair, normal, good, very_good, excellent]
+          description: "Общие нижние границы включительно: extreme 0, very_poor 10, poor 20, adverse 30, fair 40, normal 45, good 55, very_good 70, excellent 85 (50 — normal). Индекс и plan.day_index всегда рассчитываются по этой шкале; для старых снимков в history/export/previous_days band пересчитывается из валидного числового score при выдаче."
         score: { type: number, minimum: 0, maximum: 100 }
         factors:
           type: array
@@ -2341,7 +2344,7 @@ components:
           items: { $ref: "#/components/schemas/AstroAspect" }
         moon_harmony: { type: string, enum: [harmonious, tense], description: Стихия Луны vs стихия натального Солнца }
         delta: { type: number, description: "Фактическая личная поправка без астрологии" }
-        personal_day_index: { type: number, minimum: 0, maximum: 100, description: clamp(day_index + delta) }
+        personal_day_index: { type: number, minimum: 0, maximum: 100, description: "clamp(day_index + delta); числовая оценка, клиент классифицирует её по тем же границам band (50 — normal)" }
         ml_factors:
           type: array
           description: Вклады признаков регрессии в итоговую поправку с учётом округления и границ шкалы
@@ -2549,7 +2552,7 @@ components:
       type: object
       required: [day_index, updated_at]
       properties:
-        day_index: { $ref: "#/components/schemas/DayIndex" }
+        day_index: { $ref: "#/components/schemas/DayIndex", description: "Индекс плана; band рассчитан текущей нормализованной шкалой wellbeing.BandForScore" }
         model_range: { $ref: "#/components/schemas/ForecastRange" }
         updated_at: { type: string, format: date-time }
 
@@ -2562,16 +2565,16 @@ components:
         model_range: { $ref: "#/components/schemas/ForecastRange" }
         updated_at: { type: string, format: date-time }
         stale: { type: boolean, description: Последний доступный индекс используется после сбоя или потери покрытия }
-        plan: { $ref: "#/components/schemas/PlanningIndex" }
-        personal_day_index: { type: number, minimum: 0, maximum: 100, description: "Персональный индекс для показанного индекса дня (plan.day_index, если есть план, иначе day_index); отсутствует, если нет персональных данных" }
+        plan: { $ref: "#/components/schemas/PlanningIndex", description: "План на дату; day_index и band рассчитаны текущей нормализованной шкалой" }
+        personal_day_index: { type: number, minimum: 0, maximum: 100, description: "Персональный индекс для показанного индекса дня (plan.day_index, если есть план, иначе day_index); отсутствует, если нет персональных данных. Числовая оценка классифицируется клиентом по тем же границам band (50 — normal)" }
 
     PreviousDay:
       type: object
       required: [date]
       properties:
         date: { type: string, format: date }
-        day_index: { $ref: "#/components/schemas/DayIndex" }
-        personal_day_index: { type: number, minimum: 0, maximum: 100, description: "Персональный индекс для этого прошедшего дня по текущей модели" }
+        day_index: { $ref: "#/components/schemas/DayIndex", description: "Последний пригодный индекс дня; band пересчитывается из score по текущей шкале" }
+        personal_day_index: { type: number, minimum: 0, maximum: 100, description: "Персональный индекс для этого прошедшего дня по текущей модели; числовая оценка классифицируется клиентом по тем же границам band (50 — normal)" }
 
     PlanningDataQuality:
       type: object
@@ -2716,7 +2719,7 @@ components:
         value: { type: integer }
         note: { type: string }
         rated_at: { type: string, format: date-time }
-        conditions: { $ref: "#/components/schemas/Conditions" }
+        conditions: { $ref: "#/components/schemas/Conditions", description: "Сохранённый снимок; day_index.band пересчитывается из валидного числового score при выдаче без изменения истории (без score/null/невалидный score — без изменений)" }
 
     ExportResponse:
       type: object
@@ -2735,7 +2738,7 @@ components:
         observed_at: { type: string, format: date-time }
         latitude: { type: number }
         longitude: { type: number }
-        conditions: { $ref: "#/components/schemas/Conditions" }
+        conditions: { $ref: "#/components/schemas/Conditions", description: "Сохранённый снимок; day_index.band пересчитывается из валидного числового score при выдаче без изменения истории (без score/null/невалидный score — без изменений)" }
 
     HistoryResponse:
       type: object
