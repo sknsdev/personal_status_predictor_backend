@@ -62,7 +62,7 @@ PSP_CROSSCHECK=1       go test -count=1 -v ./internal/astro -run TestCrossCheckP
 | `internal/health` | дневник симптомов: каталог, триггеры, пояснения | `diary.go`, `insights.go` |
 | `internal/astro` | офлайн-эфемериды VSOP87B, знаки, Луна, аспекты, натальные транзиты | `astro.go`, `personal.go`, `data/VSOP87B.*` (~4.5 МБ, embed) |
 | `internal/oauth` | Yandex ID / VK ID / Google: URL, обмен кода, профиль | `oauth.go`, `providers.go` |
-| `internal/i18n` | каталоги en/ru: сообщения ошибок, подписи факторов/признаков/уверенности | `i18n.go` |
+| `internal/i18n` | каталоги en/ru: сообщения ошибок, подписи факторов индекса и `personal.ml_factors`/признаков/уверенности | `i18n.go` |
 | `internal/store` | PostgreSQL: пользователи, токены, наблюдения, оценки и ревизии, дневник, OAuth, Telegram-сессии, архив прогнозов, rollup, миграции | `store.go`, `auth.go`, `telegram.go`, `forecast_archive.go`, `admin_users.go`, `feature_history.go`, `observation_rollup.go`, `digest.go`, `migrations/` |
 | `internal/api` | HTTP-слой: роутинг, middleware, хендлеры, фон, OpenAPI | `server.go`, `auth*.go`, `telegram.go`, `conditions.go`, `forecast_audit.go`, `sensitivity.go`, `personal_ml.go`, `snapshot.go`, `digest.go`, `rollup.go`, `openapi.yaml` |
 | `docs/` | контракт auth/OAuth | `auth-contract.md` (источник истины по auth), `oauth-setup.md` |

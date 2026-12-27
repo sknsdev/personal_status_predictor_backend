@@ -1,6 +1,11 @@
 package i18n
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"psp/internal/wellbeing"
+)
 
 func TestNegotiate(t *testing.T) {
 	cases := []struct {
@@ -101,6 +106,21 @@ func TestFactorCatalogCompleteness(t *testing.T) {
 		for _, id := range ids {
 			if _, ok := c.Factors[id]; !ok {
 				t.Errorf("factor %q missing in catalog %q", id, lang)
+			}
+		}
+	}
+}
+
+func TestPersonalMLFactorCatalogCompleteness(t *testing.T) {
+	// все имена personal.ml_factors (wellbeing.PersonalFeatureNames + LevelOnly)
+	ids := append([]string{}, wellbeing.PersonalFeatureNames...)
+	ids = append(ids, "personal_level", "index_sensitivity")
+	for _, lang := range Supported() {
+		c := Get(lang)
+		for _, id := range ids {
+			label, ok := c.Factors[id]
+			if !ok || strings.TrimSpace(label) == "" {
+				t.Errorf("personal ML factor %q missing or empty in catalog %q", id, lang)
 			}
 		}
 	}
