@@ -10,6 +10,7 @@ import (
 
 // Config собирается из переменных окружения (префикс PSP_).
 type Config struct {
+	WeatherKit       WeatherKit
 	HTTPAddr         string        // PSP_HTTP_ADDR
 	DBURL            string        // PSP_DB_URL
 	HTTPTimeout      time.Duration // PSP_HTTP_TIMEOUT — таймаут запроса к одному источнику
@@ -83,6 +84,15 @@ func f64(key string, def float64) float64 {
 func Load() Config {
 	loadDotEnv(".env") // локальные ключи; переменные окружения имеют приоритет
 	return Config{
+		WeatherKit: WeatherKit{
+			TeamID:       str("PSP_WEATHERKIT_TEAM_ID", ""),
+			ServiceID:    str("PSP_WEATHERKIT_SERVICE_ID", ""),
+			KeyID:        str("PSP_WEATHERKIT_KEY_ID", ""),
+			KeyFile:      str("PSP_WEATHERKIT_KEY_FILE", ""),
+			CountryCode:  str("PSP_WEATHERKIT_COUNTRY_CODE", ""),
+			MonthlyLimit: int(f64("PSP_WEATHERKIT_MONTHLY_LIMIT", 475000)),
+			TTL:          dur("PSP_WEATHERKIT_TTL", 30*time.Minute),
+		},
 		HTTPAddr:           str("PSP_HTTP_ADDR", ":8080"),
 		DBURL:              str("PSP_DB_URL", "postgres://psp:psp@localhost:5432/psp?sslmode=disable"),
 		HTTPTimeout:        dur("PSP_HTTP_TIMEOUT", 15*time.Second),

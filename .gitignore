@@ -4,6 +4,7 @@ bin/
 
 # Environment
 .env
+*.p8
 
 # Go
 *.test

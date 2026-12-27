@@ -28,12 +28,17 @@ type forecastWeek struct {
 	timezone        string
 	hourly          []planningHour
 	hourlyUpdatedAt time.Time
+	applePlanning   bool
+	appleUntil      time.Time
 	asOf            string
 	days            [planningDays]forecastEntry
 }
 
 func (w *forecastWeek) valid(now time.Time) bool {
 	if w.asOf != now.In(w.location).Format(time.DateOnly) {
+		return false
+	}
+	if !w.appleUntil.IsZero() && !now.Before(w.appleUntil) {
 		return false
 	}
 	for _, day := range w.days {
@@ -119,7 +124,7 @@ func (a *Aggregator) forecastWeekAt(ctx context.Context, lat, lon float64) (*for
 			return nil, err
 		}
 		// A shared refresh started before midnight may complete after midnight.
-		if week.asOf == time.Now().In(week.location).Format(time.DateOnly) {
+		if week.valid(time.Now()) {
 			return week, nil
 		}
 	}
@@ -131,7 +136,12 @@ func (w *forecastWeek) planning(now time.Time) *model.PlanningWindows {
 		u := w.hourlyUpdatedAt
 		updated = &u
 	}
-	return buildPlanningWindows(w.hourly, w.location, now, w.timezone, updated)
+	planning := buildPlanningWindows(w.hourly, w.location, now, w.timezone, updated)
+	if w.applePlanning {
+		planning.Source = weatherKitModel
+		planning.WeatherKitAttribution = appleAttribution()
+	}
+	return planning
 }
 
 func (a *Aggregator) refreshForecastWeek(ctx context.Context, lat, lon float64, previous *forecastWeek) (*forecastWeek, error) {
@@ -139,6 +149,7 @@ func (a *Aggregator) refreshForecastWeek(ctx context.Context, lat, lon float64, 
 		wg     sync.WaitGroup
 		series [len(weatherModels)]weatherSeries
 		loc    *time.Location
+		airLoc *time.Location
 		errW   error
 		air    map[string]*model.AQForecast
 		kpRows []kpRow
@@ -149,7 +160,7 @@ func (a *Aggregator) refreshForecastWeek(ctx context.Context, lat, lon float64, 
 	})
 	wg.Go(func() {
 		// CAMS serves at most seven dates including today.
-		air, _, _ = a.client.airForecastDays(ctx, lat, lon, planningDays)
+		air, airLoc, _ = a.client.airForecastDays(ctx, lat, lon, planningDays)
 	})
 	wg.Go(func() {
 		kpRows, _ = a.kpForecastCache.GetOrFetch(ctx, "kp_forecast", func(ctx context.Context) ([]kpRow, error) {
@@ -168,13 +179,31 @@ func (a *Aggregator) refreshForecastWeek(ctx context.Context, lat, lon float64, 
 		return nil, err
 	}
 	if loc == nil {
-		if previous == nil {
+		if previous != nil {
+			loc = previous.location
+		} else if a.weatherKit != nil {
+			loc = airLoc
+			if loc == nil && a.weather != nil {
+				if weather := a.weather.cache.LastValue(a.gridKey(lat, lon)); weather != nil && weather.Timezone != "" {
+					loc, _ = time.LoadLocation(weather.Timezone)
+				}
+			}
+		}
+		if loc == nil {
+			if errW == nil {
+				errW = errors.New("weather forecast timezone unavailable")
+			}
 			return nil, errW
 		}
-		loc = previous.location
 	}
 
 	now := time.Now().UTC()
+	var apple weatherSeries
+	bundle, _ := a.weatherKit.load(ctx, lat, lon, loc, false)
+	if bundle != nil {
+		now = time.Now().UTC()
+		apple, _ = bundle.response.weatherSeries(now, loc.String())
+	}
 	local := now.In(loc)
 	out := &forecastWeek{location: loc, asOf: local.Format(time.DateOnly)}
 	normals := make(map[time.Month]*model.ClimateNormals)
@@ -182,7 +211,19 @@ func (a *Aggregator) refreshForecastWeek(ctx context.Context, lat, lon float64, 
 		target := local.AddDate(0, 0, i+1)
 		date := target.Format(time.DateOnly)
 		old := previous.entry(date)
+		if old.forecast != nil && old.forecast.ForecastWeather != nil && old.forecast.WeatherModel == weatherKitModel {
+			// A prior Apple forecast may only contribute its derived plan.
+			old.forecast = nil
+		}
 		w, alternatives := selectForecast(series, date)
+		appleDay := apple.days[date]
+		if appleDay != nil {
+			if w == nil || (!comparableForecast(w) && comparableForecast(appleDay)) {
+				w = appleDay
+			} else {
+				alternatives = append(alternatives, appleDay)
+			}
+		}
 		var f *model.ForecastDay
 		if w != nil {
 			f = &model.ForecastDay{ForecastWeather: w, AQForecast: air[date]}
@@ -206,6 +247,10 @@ func (a *Aggregator) refreshForecastWeek(ctx context.Context, lat, lon float64, 
 			}
 			f.DayIndex = wellbeing.ForecastDayIndex(f, climate)
 			compareModels(f, alternatives, climate)
+			if _, used := f.ModelScores[weatherKitModel]; used {
+				f.WeatherKitAttribution = appleAttribution()
+				out.appleUntil = bundle.forecastUntil
+			}
 		}
 		out.days[i] = nextForecastEntry(date, now, loc, f, old)
 	}
@@ -227,13 +272,26 @@ func (a *Aggregator) refreshForecastWeek(ctx context.Context, lat, lon float64, 
 			}
 		}
 	}
-	if chosen != nil {
+	useAppleHours := chosen == nil
+	if tomorrow := out.days[0].forecast; tomorrow != nil && tomorrow.WeatherModel == weatherKitModel {
+		useAppleHours = true
+	}
+	if useAppleHours && bundle != nil {
+		hours, _ := bundle.response.planningHours(loc.String())
+		out.hourly = trimPlanningHours(hours, now, now.Add(planningHorizon))
+		if len(out.hourly) > 0 {
+			out.applePlanning = true
+			out.appleUntil = bundle.forecastUntil
+			out.hourlyUpdatedAt = bundle.fetched
+		}
+	}
+	if !out.applePlanning && chosen != nil {
 		if chosen.timezone != "" {
 			out.timezone = chosen.timezone
 		}
 		out.hourlyUpdatedAt = chosen.hourlyUpdatedAt
 		out.hourly = trimPlanningHours(planningHoursFromHourly(chosen.hourly, loc), now, now.Add(planningHorizon))
-	} else if previous != nil && len(previous.hourly) > 0 {
+	} else if !out.applePlanning && previous != nil && !previous.applePlanning && len(previous.hourly) > 0 {
 		out.timezone = previous.timezone
 		out.hourlyUpdatedAt = previous.hourlyUpdatedAt
 		out.hourly = previous.hourly
@@ -276,6 +334,9 @@ func nextForecastEntry(date string, now time.Time, loc *time.Location, f *model.
 	result := forecastEntry{forecast: f, summary: model.WeeklyForecastDay{Date: date}}
 	if f == nil {
 		result.summary.Plan = old.summary.Plan
+		if result.summary.Plan != nil {
+			result.summary.WeatherKitAttribution = result.summary.Plan.WeatherKitAttribution
+		}
 		return result
 	}
 	result.summary.DayIndex = f.DayIndex
@@ -289,9 +350,13 @@ func nextForecastEntry(date string, now time.Time, loc *time.Location, f *model.
 	}
 	plan := old.summary.Plan
 	if plan == nil || plan.UpdatedAt.In(loc).Format(time.DateOnly) != now.In(loc).Format(time.DateOnly) {
-		plan = &model.PlanningIndex{DayIndex: f.DayIndex, ModelRange: result.summary.ModelRange, UpdatedAt: now}
+		plan = &model.PlanningIndex{DayIndex: f.DayIndex, ModelRange: result.summary.ModelRange, UpdatedAt: now, WeatherKitAttribution: f.WeatherKitAttribution}
 	}
 	result.summary.Plan = plan
+	result.summary.WeatherKitAttribution = f.WeatherKitAttribution
+	if result.summary.WeatherKitAttribution == nil {
+		result.summary.WeatherKitAttribution = plan.WeatherKitAttribution
+	}
 	return result
 }
 

@@ -1,7 +1,7 @@
 # AGENTS.md — карта контекста PSP
 
 > Назначение файла: за 5–10 минут ввести нового агента (или человека) в проект без чтения всего кода.
-> Карта актуальна для кода с миграциями 001–015. Если правите код, обновляйте затронутые разделы.
+> Карта актуальна для кода с миграциями 001–016. Если правите код, обновляйте затронутые разделы.
 > Контракты API описаны в `internal/api/openapi.yaml`, формулы и примеры запросов в `README.md`.
 
 ## 1. Что за проект
@@ -50,7 +50,7 @@ PSP_CROSSCHECK=1       go test -count=1 -v ./internal/astro -run TestCrossCheckP
 | Путь | Что внутри | Ключевые файлы |
 |---|---|---|
 | `cmd/server/main.go` | сборка зависимостей и запуск фоновых задач | конфиг → store.Connect → Migrate → NewAggregator → WarmGlobal → snapshotter/digest/rollup/retention/pprof → HTTP |
-| `internal/config` | env-конфиг `PSP_*` + парсер `.env` | `config.go` (35 переменных; `.env.example` покрывает все) |
+| `internal/config` | env-конфиг `PSP_*` + парсер `.env` | `config.go`, `weatherkit.go`, `.env.example` |
 | `internal/model` | доменные JSON-структуры и их теги | `model.go` (Conditions, Weather, ForecastDay, DayIndex, Personal…), `solar.go`, `symptoms.go` |
 | `internal/source` | клиенты внешних API, кэш-обёртки, агрегатор, прогноз, backfill | `aggregator.go`, `source.go`, `http.go`, `openmeteo.go`, `forecast*.go`, `weather_models.go`, `official_alerts.go`, `solar.go`, `spaceweather.go` |
 | `internal/cache` | generic TTL-кэш: singleflight, negative backoff, метрики | `cache.go` |
@@ -155,6 +155,7 @@ PSP_CROSSCHECK=1       go test -count=1 -v ./internal/astro -run TestCrossCheckP
   - `planning_windows` — до трёх 2–4-часовых окон для прогулки/проветривания на 24–48 ч по почасовым рядам выбранной модели (07:00–22:00 местного времени, score 0–100 по ощущаемой температуре, ветру/порывам, осадкам, УФ, облачности; пропуски не считаются нулями). Есть в `/forecast` и публичном `GET /api/v1/planning-windows?lat&lon|user_id`; каждое окно содержит `start/end/hours/score/reasons/cautions/missing/metrics`, конверт — `generated_at/timezone/source/data_quality`.
   - Климат для индекса прогноза — по месяцу целевой даты (`climateFor`), мемо на запрос.
 - Backfill: `FetchPastDays` (`past_days=min(days+2, 92)`, синтетический дневной `Weather` + `Exposure`), `FetchPastAQDays`; не кэшируются. Климат-норма месяца — один запрос архива за `ClimateYears` лет (диапазон с 1 января, фильтр по месяцу, средние округляются до 0.1; `pressure_msl_mean`).
+- Apple WeatherKit (`weatherkit*.go`, опционально через `PSP_WEATHERKIT_*`): ES256 JWT из ключа `.p8`, один запрос на текущую погоду, почасовой и дневной прогноз, поминутные осадки и региональные предупреждения. Общий кэш условий и прогнозов по сетке 0,05° и IANA-поясу, ограниченный LRU и сроками Apple. `Store.ReserveWeatherKitCall` и миграция 016 учитывают попытки в PostgreSQL по Team ID, UTC-месяцу и часу. `EnrichWeatherKit` применяется после записи снимка в пользовательских `/conditions` и `/day-index`; индекс Apple выбирается при покрытии не хуже исходного. `apple_weatherkit` участвует в сравнении прогнозных моделей и резервирует прогноз/почасовые окна при пропусках Open-Meteo. Исходные данные Apple не пишутся в наблюдения, архив и backfill; пользователю передаётся атрибуция.
 - `HTTP-клиент`: один `http.Client{Timeout: PSP_HTTP_TIMEOUT}`; только 200 OK, тело ≤8 МиБ, без ретраев; таймаутится каждый запрос.
 
 ### 5.4 Индекс качества дня (`internal/wellbeing/index.go`, `dayagg.go`)

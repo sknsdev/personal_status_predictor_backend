@@ -36,6 +36,11 @@ func main() {
 	log.Printf("postgres ok, migrations applied")
 
 	agg := source.NewAggregator(cfg)
+	if err := agg.EnableWeatherKit(cfg.WeatherKit, st.ReserveWeatherKitCall); err != nil {
+		log.Printf("weatherkit disabled: %v", err)
+	} else if cfg.WeatherKit.Enabled() {
+		log.Print("weatherkit source enabled")
+	}
 	// прогрев глобальных кэшей (геомагнитика, сейсмика) — не блокируем запуск
 	go func() {
 		warmCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)

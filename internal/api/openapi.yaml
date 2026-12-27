@@ -528,7 +528,7 @@ paths:
       operationId: getPlanningWindows
       summary: Окна 07:00–22:00 на ближайшие 48 ч для прогулки/проветривания
       description: |
-        Почасовой прогноз выбранной погодной модели (Open-Meteo) по точке:
+        Почасовой прогноз выбранной погодной модели по точке:
         `?lat=&lon=` публично или `?user_id=` с токеном. Возвращает только
         конверт planning_windows (без записи снапшота).
       tags: [Conditions]
@@ -2020,7 +2020,7 @@ components:
     Weather:
       type: object
       properties:
-        weather_model: { type: string, enum: [best_match, ecmwf_ifs, icon_global] }
+        weather_model: { type: string, enum: [best_match, ecmwf_ifs, icon_global, apple_weatherkit] }
         exposure: { $ref: "#/components/schemas/Exposure" }
         timezone: { type: string }
         time: { type: string }
@@ -2037,7 +2037,7 @@ components:
         wind_direction_deg: { type: number }
         cloud_cover_pct: { type: number }
         precipitation_mm: { type: number }
-        weather_code: { type: integer, description: WMO-код Open-Meteo }
+        weather_code: { type: integer, description: Код погодных условий WMO }
         uv_index: { type: number }
         sunrise: { type: string }
         sunset: { type: string }
@@ -2270,6 +2270,36 @@ components:
               description: "Недоступные группы: thermal, pressure, light, air, weather, stability"
               items: { type: string, enum: [thermal, pressure, light, air, weather, stability] }
 
+    WeatherKitAttribution:
+      type: object
+      required: [name, legal_url, mark_light_url, mark_dark_url, modified]
+      properties:
+        name: { type: string, example: Weather }
+        legal_url: { type: string, format: uri }
+        mark_light_url: { type: string, format: uri }
+        mark_dark_url: { type: string, format: uri }
+        modified: { type: boolean, description: Данные Apple преобразованы для расчёта PSP }
+
+    WeatherKitConditions:
+      type: object
+      required: [attribution]
+      properties:
+        attribution: { $ref: "#/components/schemas/WeatherKitAttribution" }
+        weather: { $ref: "#/components/schemas/Weather" }
+        day_index: { $ref: "#/components/schemas/DayIndex" }
+        condition_code: { type: string }
+        is_daylight: { type: boolean }
+        dew_point_c: { type: number }
+        visibility_m: { type: number }
+        precipitation_intensity_mm_h: { type: number }
+        pressure_trend: { type: string }
+        forecast_next_hour:
+          type: object
+          description: Поминутный прогноз осадков WeatherKit в регионах покрытия
+        weather_alerts:
+          type: object
+          description: Оригинальный пакет предупреждений WeatherKit со ссылками на официальные сообщения
+
     Conditions:
       type: object
       description: Каждый блок независим — отказ источника не ломает ответ
@@ -2277,6 +2307,7 @@ components:
         location: { $ref: "#/components/schemas/Location" }
         fetched_at: { type: string, format: date-time }
         weather: { $ref: "#/components/schemas/Weather" }
+        weatherkit: { $ref: "#/components/schemas/WeatherKitConditions" }
         air_quality: { $ref: "#/components/schemas/AirQuality" }
         station_aq: { $ref: "#/components/schemas/StationAQ" }
         space_weather: { $ref: "#/components/schemas/SpaceWeather" }
@@ -2378,6 +2409,9 @@ components:
             - $ref: "#/components/schemas/DayIndex"
             - type: "null"
         personal: { $ref: "#/components/schemas/Personal" }
+        weatherkit_attribution: { $ref: "#/components/schemas/WeatherKitAttribution" }
+        weatherkit_day_index: { $ref: "#/components/schemas/DayIndex" }
+        weatherkit_used: { type: boolean, description: Основной индекс рассчитан по погоде Apple }
 
     FeatureHistory:
       type: object
@@ -2493,7 +2527,7 @@ components:
     ForecastWeather:
       type: object
       properties:
-        weather_model: { type: string, enum: [best_match, ecmwf_ifs, icon_global] }
+        weather_model: { type: string, enum: [best_match, ecmwf_ifs, icon_global, apple_weatherkit] }
         exposure: { $ref: "#/components/schemas/Exposure" }
         date: { type: string, description: YYYY-MM-DD }
         temp_max_c: { type: number }
@@ -2536,6 +2570,7 @@ components:
               type: array
               items: { $ref: "#/components/schemas/SpaceOutlook" }
             model_scores: { type: object, additionalProperties: { type: number } }
+            weatherkit_attribution: { $ref: "#/components/schemas/WeatherKitAttribution" }
             model_spread: { type: number, minimum: 0 }
             day_index: { $ref: "#/components/schemas/DayIndex" }
             astro: { $ref: "#/components/schemas/Astro" }
@@ -2555,6 +2590,7 @@ components:
         day_index: { $ref: "#/components/schemas/DayIndex", description: "Индекс плана; band рассчитан текущей нормализованной шкалой wellbeing.BandForScore" }
         model_range: { $ref: "#/components/schemas/ForecastRange" }
         updated_at: { type: string, format: date-time }
+        weatherkit_attribution: { $ref: "#/components/schemas/WeatherKitAttribution" }
 
     WeeklyForecastDay:
       type: object
@@ -2566,6 +2602,7 @@ components:
         updated_at: { type: string, format: date-time }
         stale: { type: boolean, description: Последний доступный индекс используется после сбоя или потери покрытия }
         plan: { $ref: "#/components/schemas/PlanningIndex", description: "План на дату; day_index и band рассчитаны текущей нормализованной шкалой" }
+        weatherkit_attribution: { $ref: "#/components/schemas/WeatherKitAttribution" }
         personal_day_index: { type: number, minimum: 0, maximum: 100, description: "Персональный индекс для показанного индекса дня (plan.day_index, если есть план, иначе day_index); отсутствует, если нет персональных данных. Числовая оценка классифицируется клиентом по тем же границам band (50 — normal)" }
 
     PreviousDay:
@@ -2620,7 +2657,8 @@ components:
       properties:
         generated_at: { type: string, format: date-time }
         timezone: { type: string }
-        source: { type: string, example: open-meteo }
+        source: { type: string, enum: [open-meteo, apple_weatherkit] }
+        weatherkit_attribution: { $ref: "#/components/schemas/WeatherKitAttribution" }
         hourly_forecast_updated_at: { type: string, format: date-time }
         data_quality: { $ref: "#/components/schemas/PlanningDataQuality" }
         windows:

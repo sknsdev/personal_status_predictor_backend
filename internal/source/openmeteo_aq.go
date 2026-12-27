@@ -20,6 +20,7 @@ func (c *Client) FetchAirQuality(ctx context.Context, lat, lon float64) (*model.
 		omAQURL, fnum(lat), fnum(lon))
 
 	var r struct {
+		Timezone         string    `json:"timezone"`
 		UTCOffsetSeconds int       `json:"utc_offset_seconds"`
 		Hourly           HourlyAir `json:"hourly"`
 	}
@@ -34,6 +35,7 @@ func (c *Client) FetchAirQuality(ctx context.Context, lat, lon float64) (*model.
 	}
 
 	aq := &model.AirQuality{
+		Timezone:    r.Timezone,
 		Time:        r.Hourly.Time[idx],
 		PM25:        sample(r.Hourly.PM25, idx),
 		PM10:        sample(r.Hourly.PM10, idx),

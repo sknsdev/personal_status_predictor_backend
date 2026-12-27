@@ -6,12 +6,13 @@ import "time"
 // прогнозу выбранной погодной модели (только дневные часы 07:00–22:00,
 // горизонт до 48 ч). Блок независим от индекса дня.
 type PlanningWindows struct {
-	GeneratedAt             time.Time           `json:"generated_at"`
-	Timezone                string              `json:"timezone"`
-	Source                  string              `json:"source"`
-	HourlyForecastUpdatedAt *time.Time          `json:"hourly_forecast_updated_at,omitempty"`
-	DataQuality             PlanningDataQuality `json:"data_quality"`
-	Windows                 []PlanningWindow    `json:"windows"`
+	WeatherKitAttribution   *WeatherKitAttribution `json:"weatherkit_attribution,omitempty"`
+	GeneratedAt             time.Time              `json:"generated_at"`
+	Timezone                string                 `json:"timezone"`
+	Source                  string                 `json:"source"`
+	HourlyForecastUpdatedAt *time.Time             `json:"hourly_forecast_updated_at,omitempty"`
+	DataQuality             PlanningDataQuality    `json:"data_quality"`
+	Windows                 []PlanningWindow       `json:"windows"`
 }
 
 // PlanningDataQuality — полнота почасовых полей прогноза.

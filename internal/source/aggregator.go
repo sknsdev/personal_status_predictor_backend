@@ -25,9 +25,10 @@ type Aggregator struct {
 	sources []runtimeSource
 	scales  *globalSource[*model.NOAAScales]
 
-	weather *pointSource[*model.Weather] // тот же экземпляр, что в sources — для TimezoneAt
-	kpCache *cache.TTL[*model.KpIndex]   // общий кэш: космическая погода + прогноз на завтра
-	climate *climateSource               // сезонные нормы (кэш по ячейке + месяц)
+	weather    *pointSource[*model.Weather] // тот же экземпляр, что в sources — для TimezoneAt
+	weatherKit *weatherKitSource
+	kpCache    *cache.TTL[*model.KpIndex] // общий кэш: космическая погода + прогноз на завтра
+	climate    *climateSource             // сезонные нормы (кэш по ячейке + месяц)
 
 	kpForecastCache *cache.TTL[[]kpRow] // общий ряд прогнозных интервалов SWPC
 	forecastCache   *cache.TTL[*forecastWeek]

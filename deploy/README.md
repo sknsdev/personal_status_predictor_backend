@@ -42,6 +42,35 @@ nano .env   # POSTGRES_PASSWORD, PSP_ADMIN_TOKEN, PSP_ADMIN_PASSWORD, PSP_BOT_TO
 docker compose up -d --build
 ```
 
+## Apple WeatherKit
+
+В `.env` задайте Team ID, Services ID и Key ID (переменные
+`PSP_WEATHERKIT_TEAM_ID`, `PSP_WEATHERKIT_SERVICE_ID`,
+`PSP_WEATHERKIT_KEY_ID`). Укажите путь внутри контейнера
+`PSP_WEATHERKIT_KEY_FILE=/run/secrets/apple-weatherkit.p8`.
+
+Храните файл ключа вне каталога сборки. Например, на Linux скопируйте
+его командой `sudo install -o 10001 -g 10001 -m 0400 /путь/к/AuthKey.p8 /etc/psp-weatherkit.p8`.
+Рядом с основным файлом стека добавьте `docker-compose.override.yml`:
+
+```yaml
+services:
+  server:
+    volumes:
+      - type: bind
+        source: /etc/psp-weatherkit.p8
+        target: /run/secrets/apple-weatherkit.p8
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+Для локального `docker-compose.yml` используйте имя сервиса `app` и
+добавьте ему `env_file: .env` в override. После запуска проверьте сообщение
+`weatherkit source enabled` и ответ `GET /api/v1/conditions?lat=55.75&lon=37.62`.
+Счётчик `psp_source_fetches_total` можно контролировать по источникам
+`apple_weatherkit` и `weatherkit_quota` в `/metrics`.
+
 ## Проверка
 
 ```bash

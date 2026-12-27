@@ -32,12 +32,6 @@ func (s *Server) recordForecast(ctx context.Context, u *model.User, f *model.For
 	if horizon < 0 {
 		return
 	}
-	featureValues := map[string]float64{}
-	if xs := wellbeing.FeaturesFromForecast(f); len(xs) == len(wellbeing.FeatureNames) {
-		for i, name := range wellbeing.FeatureNames {
-			featureValues[name] = xs[i]
-		}
-	}
 	missing := []string{}
 	if f.DayIndex.DataQuality != nil {
 		missing = f.DayIndex.DataQuality.Missing
@@ -48,9 +42,21 @@ func (s *Server) recordForecast(ctx context.Context, u *model.User, f *model.For
 	if f.ForecastWeather != nil {
 		weatherModel = f.WeatherModel
 	}
+	// Historical Apple entries keep the issued scores and predictions.
+	var featureValues map[string]float64
+	var factors []model.IndexFactor
+	if weatherModel != model.WeatherKitModel {
+		featureValues = map[string]float64{}
+		if xs := wellbeing.FeaturesFromForecast(f); len(xs) == len(wellbeing.FeatureNames) {
+			for i, name := range wellbeing.FeatureNames {
+				featureValues[name] = xs[i]
+			}
+		}
+		factors = f.DayIndex.Factors
+	}
 	payload, err := json.Marshal(map[string]any{
 		"features":            featureValues,
-		"factors":             f.DayIndex.Factors,
+		"factors":             factors,
 		"missing":             missing,
 		"aq_present":          aqPresent,
 		"kp_source":           kpSource,

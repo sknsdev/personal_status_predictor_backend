@@ -98,6 +98,10 @@ func (s *Server) conditions(w http.ResponseWriter, r *http.Request) {
 	if u != nil {
 		s.maybeSnapshot(r.Context(), u.ID, lat, lon, conds)
 	}
+	s.enrichWeatherKit(r.Context(), u, conds)
+	if conds.WeatherKit != nil {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	writeJSON(w, http.StatusOK, conds)
 }
 
@@ -113,12 +117,29 @@ func (s *Server) dayIndex(w http.ResponseWriter, r *http.Request) {
 	if u != nil {
 		s.maybeSnapshot(r.Context(), u.ID, lat, lon, conds)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	s.enrichWeatherKit(r.Context(), u, conds)
+	response := map[string]any{
 		"location":   conds.Location,
 		"fetched_at": conds.FetchedAt,
 		"day_index":  conds.DayIndex,
 		"personal":   conds.Personal,
-	})
+	}
+	if data := conds.WeatherKit; data != nil && data.DayIndex != nil {
+		response["weatherkit_attribution"] = data.Attribution
+		response["weatherkit_day_index"] = data.DayIndex
+		response["weatherkit_used"] = conds.DayIndex == data.DayIndex
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (s *Server) enrichWeatherKit(ctx context.Context, u *model.User, conds *model.Conditions) {
+	var zone string
+	if u != nil {
+		zone = u.Timezone
+	}
+	if s.agg.EnrichWeatherKit(ctx, conds, zone) {
+		s.attachPersonal(ctx, u, conds)
+	}
 }
 
 // planningWindows — окна 07:00–22:00 на ближайшие 48 ч для прогулки/проветривания.
@@ -132,6 +153,9 @@ func (s *Server) planningWindows(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, http.StatusBadGateway, "forecast_failed")
 		return
+	}
+	if pw.WeatherKitAttribution != nil {
+		w.Header().Set("Cache-Control", "private, no-store")
 	}
 	writeJSON(w, http.StatusOK, pw)
 }
@@ -163,6 +187,7 @@ func (s *Server) forecast(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, http.StatusOK, resp)
 }
 

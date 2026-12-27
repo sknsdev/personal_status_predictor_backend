@@ -1,5 +1,7 @@
 .git
 .env
+*.p8
+**/*.p8
 bin/
 *.exe
 *.test

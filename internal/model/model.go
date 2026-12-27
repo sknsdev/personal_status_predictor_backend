@@ -72,6 +72,7 @@ type Weather struct {
 
 // AirQuality — качество воздуха и пыльца (Open-Meteo / CAMS).
 type AirQuality struct {
+	Timezone    string             `json:"-"`
 	AirMeans    map[string]float64 `json:"air_means,omitempty"`
 	PollenPeaks map[string]float64 `json:"pollen_peaks,omitempty"`
 	Time        string             `json:"time"`
@@ -194,20 +195,21 @@ type ClimateNormals struct {
 // Каждый блок независим: отказ источника не ломает ответ,
 // ошибка попадает в Errors, остальное отдаётся.
 type Conditions struct {
-	Location       *Location         `json:"location"`
-	FetchedAt      time.Time         `json:"fetched_at"`
-	Weather        *Weather          `json:"weather,omitempty"`
-	AirQuality     *AirQuality       `json:"air_quality,omitempty"`
-	StationAQ      *StationAQ        `json:"station_aq,omitempty"` // инструментальные замеры ближайшей станции
-	SpaceWeather   *SpaceWeather     `json:"space_weather,omitempty"`
-	Seismic        *Seismic          `json:"seismic,omitempty"`
-	Fires          *Fires            `json:"fires,omitempty"`
-	OfficialAlerts *OfficialAlerts   `json:"official_alerts,omitempty"` // официальные CAP-предупреждения рядом с точкой
-	Climate        *ClimateNormals   `json:"climate,omitempty"`         // сезонная норма месяца для этой точки
-	DayIndex       *DayIndex         `json:"day_index,omitempty"`       // индекс качества дня, считается из блоков выше
-	Astro          *Astro            `json:"astro,omitempty"`           // детерминированная астрономия/астрология, локальный счёт
-	Personal       *Personal         `json:"personal,omitempty"`        // персональная надстройка индекса дня (нужен birth_date)
-	Errors         map[string]string `json:"errors,omitempty"`
+	WeatherKit     *WeatherKitConditions `json:"weatherkit,omitempty"`
+	Location       *Location             `json:"location"`
+	FetchedAt      time.Time             `json:"fetched_at"`
+	Weather        *Weather              `json:"weather,omitempty"`
+	AirQuality     *AirQuality           `json:"air_quality,omitempty"`
+	StationAQ      *StationAQ            `json:"station_aq,omitempty"` // инструментальные замеры ближайшей станции
+	SpaceWeather   *SpaceWeather         `json:"space_weather,omitempty"`
+	Seismic        *Seismic              `json:"seismic,omitempty"`
+	Fires          *Fires                `json:"fires,omitempty"`
+	OfficialAlerts *OfficialAlerts       `json:"official_alerts,omitempty"` // официальные CAP-предупреждения рядом с точкой
+	Climate        *ClimateNormals       `json:"climate,omitempty"`         // сезонная норма месяца для этой точки
+	DayIndex       *DayIndex             `json:"day_index,omitempty"`       // индекс качества дня, считается из блоков выше
+	Astro          *Astro                `json:"astro,omitempty"`           // детерминированная астрономия/астрология, локальный счёт
+	Personal       *Personal             `json:"personal,omitempty"`        // персональная надстройка индекса дня (нужен birth_date)
+	Errors         map[string]string     `json:"errors,omitempty"`
 }
 
 // AstroBody — одно тело: геоцентрическая тропическая долгота, знак, ретроградность.
@@ -367,9 +369,10 @@ type AQForecast struct {
 
 // ForecastDay — сводка «завтра»: погода + воздух + предполагаемый Kp + индекс дня.
 type ForecastDay struct {
-	SpaceForecast []SpaceOutlook     `json:"space_forecast_utc,omitempty"`
-	ModelScores   map[string]float64 `json:"model_scores,omitempty"`
-	ModelSpread   *float64           `json:"model_spread,omitempty"`
+	WeatherKitAttribution *WeatherKitAttribution `json:"weatherkit_attribution,omitempty"`
+	SpaceForecast         []SpaceOutlook         `json:"space_forecast_utc,omitempty"`
+	ModelScores           map[string]float64     `json:"model_scores,omitempty"`
+	ModelSpread           *float64               `json:"model_spread,omitempty"`
 	*ForecastWeather
 	*AQForecast
 	StormLevel *int      `json:"geomagnetic_storm_g,omitempty"`
@@ -393,21 +396,23 @@ type ForecastRange struct {
 // PlanningIndex holds the first usable index and model range published for a
 // target date during the current local day.
 type PlanningIndex struct {
-	DayIndex   *DayIndex      `json:"day_index"`
-	ModelRange *ForecastRange `json:"model_range,omitempty"`
-	UpdatedAt  time.Time      `json:"updated_at"`
+	WeatherKitAttribution *WeatherKitAttribution `json:"weatherkit_attribution,omitempty"`
+	DayIndex              *DayIndex              `json:"day_index"`
+	ModelRange            *ForecastRange         `json:"model_range,omitempty"`
+	UpdatedAt             time.Time              `json:"updated_at"`
 }
 
 // WeeklyForecastDay pairs the stable planning index with the latest forecast.
 // A date without a usable forecast still has a row.
 type WeeklyForecastDay struct {
-	Date             string         `json:"date"`
-	DayIndex         *DayIndex      `json:"day_index,omitempty"`
-	ModelRange       *ForecastRange `json:"model_range,omitempty"`
-	UpdatedAt        *time.Time     `json:"updated_at,omitempty"`
-	Stale            bool           `json:"stale"`
-	Plan             *PlanningIndex `json:"plan,omitempty"`
-	PersonalDayIndex *float64       `json:"personal_day_index,omitempty"`
+	WeatherKitAttribution *WeatherKitAttribution `json:"weatherkit_attribution,omitempty"`
+	Date                  string                 `json:"date"`
+	DayIndex              *DayIndex              `json:"day_index,omitempty"`
+	ModelRange            *ForecastRange         `json:"model_range,omitempty"`
+	UpdatedAt             *time.Time             `json:"updated_at,omitempty"`
+	Stale                 bool                   `json:"stale"`
+	Plan                  *PlanningIndex         `json:"plan,omitempty"`
+	PersonalDayIndex      *float64               `json:"personal_day_index,omitempty"`
 }
 
 // PreviousDay describes one completed local day before today in the forecast
